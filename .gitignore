@@ -1,0 +1,20 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# 生成的数据（由脚本按种子重现，不纳入版本管理）
+data/*.json
+results/*.csv
+results/*.json
+figures/
+
+# 本地文档
+docs/
+
+# 编辑器 / 系统
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store
