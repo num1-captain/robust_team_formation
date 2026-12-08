@@ -117,7 +117,13 @@ def _dedup_identical(inst: TeamInstance) -> List[int]:
 
 def _lower_bound(inst: TeamInstance, remaining: Dict[int, int],
                  avail: Dict[int, List[int]]) -> float:
-    """不相交分组下界（详见模块文档）。返回 math.inf 表示已无解。"""
+    """不相交分组下界（详见模块文档）。返回 math.inf 表示已无解。
+
+    分组规则：**持有人有重叠的技能放进同一组**，互不重叠的技能才分到不同组。
+    只有“互不重叠”的技能，才保证不可能由同一个人同时服务，它们的成本才能相加；
+    有重叠的技能必须放在同一组取 max（因为可能被同一人覆盖，不能重复计价）。
+    方向搞反会让下界虚高、把最优解剪掉——这是这类实现最容易犯的错。
+    """
     groups: List[dict] = []
 
     # 从持有人最少的技能开始分组，能得到更紧的界
@@ -130,7 +136,7 @@ def _lower_bound(inst: TeamInstance, remaining: Dict[int, int],
             return math.inf
 
         for g in groups:
-            if not (g["union"] & hs_set):
+            if g["union"] & hs_set:            # 有重叠 → 同一人可能同时服务
                 g["union"].update(hs_set)
                 g["items"].append((k, r))
                 break

@@ -122,6 +122,8 @@ def generate_instance(name: str,
                       avg_skills: int = 20,
                       task_size: int = 20,
                       task_mode: str = "mixed",
+                      n_clusters: int = 0,
+                      cluster_purity: float = 0.85,
                       cost_base: float = 100.0,
                       cost_per_skill: float = 80.0,
                       cost_noise: float = 30.0,
@@ -141,8 +143,14 @@ def generate_instance(name: str,
         候选人平均具备的技能数。
     task_size : int
         任务要求的技能数。
-    task_mode : {'easy', 'hard', 'mixed'}
-        任务技能取法：easy 取热门技能，hard 取稀有技能，mixed 各取一半。
+    task_mode : {'easy', 'hard', 'mixed', 'medium'}
+        任务技能取法：easy 取热门，hard 取稀有，mixed 各取一半，medium 取中等稀有。
+    n_clusters : int
+        技能簇数量。0 表示不启用簇结构（技能之间彼此独立）。
+        启用后技能被均分到若干簇，候选人主要具备本簇技能，模拟
+        “会深度学习的人通常也会 Python 和 TensorFlow”这种真实的技能相关性。
+    cluster_purity : float
+        候选人技能落在本簇内的比例目标（0.85 表示绝大部分技能来自主簇）。
     cost_base, cost_per_skill, cost_noise : float
         成本模型参数。
     seed : int
@@ -151,6 +159,18 @@ def generate_instance(name: str,
     Returns
     -------
     TeamInstance
+
+    Notes
+    -----
+    为什么要引入技能簇
+    ------------------
+    如果技能之间完全独立（随机连边），随机集合覆盖实例上的贪心几乎总是最优——
+    实测 200 次随机化多起点搜索都无法改进贪心解一步。这种情况下四个算法会给出
+    完全相同的成本，实验没有任何区分度。
+
+    真实专家网络的技能是**成簇**的：同一领域内的技能高度相关，跨领域基本不重叠。
+    于是“任务需要 5 个领域”就变成“从 5 个互不重叠的人才池里各挑专家”，
+    组合决策变得真实，贪心的局部选择才会出错。
     """
     rng = random.Random(seed)
 
@@ -164,6 +184,14 @@ def generate_instance(name: str,
     # ---------- 2. 技能持有者数量 h_k ----------
     h = _allocate_holders(m, total_slots, zipf_s, n)
 
+    # ---------- 2.5 技能簇与候选人主簇 ----------
+    if n_clusters and n_clusters > 0:
+        cluster_of = [k * n_clusters // m for k in range(m)]
+        primary = [rng.randrange(n_clusters) for _ in range(n)]
+    else:
+        cluster_of = None
+        primary = None
+
     # ---------- 3. 连边：稀有技能优先 ----------
     cap = cap0[:]
     skills: List[set] = [set() for _ in range(n)]
@@ -175,8 +203,26 @@ def generate_instance(name: str,
         need = h[k]
         if not pool:
             break
-        take = min(need, len(pool))
-        chosen = rng.sample(pool, take)
+
+        if cluster_of is not None:
+            # 优先从“主簇 == 本技能所属簇”的人里抽
+            c = cluster_of[k]
+            same = [i for i in pool if primary[i] == c]
+            if len(same) >= need:
+                chosen = rng.sample(same, need)
+            elif same:
+                chosen = list(same)
+                rest = [i for i in pool if primary[i] != c]
+                take = min(need - len(chosen), len(rest))
+                chosen += rng.sample(rest, take)
+                if len(chosen) < need:              # 连跨簇都不够，只能重复分配
+                    chosen += rng.sample(pool, min(need - len(chosen), len(pool)))
+            else:
+                chosen = rng.sample(pool, min(need, len(pool)))
+        else:
+            take = min(need, len(pool))
+            chosen = rng.sample(pool, take)
+
         for i in chosen:
             skills[i].add(k)
             holders[k].add(i)
@@ -196,10 +242,32 @@ def generate_instance(name: str,
         task_size = len(avail)
 
     by_rarity = sorted(avail, key=lambda k: (len(holders[k]), k))
-    if task_mode == "hard":
+    if task_mode == "clustered" and cluster_of is not None:
+        # 每个簇各取几个“中等稀有”的技能，保证任务横跨多个领域。
+        # 这样团队必须由不同领域的人拼起来，跨领域互不重叠，
+        # 组合决策才真实——贪心的局部最优陷阱也因此出现。
+        per = max(1, task_size // n_clusters)
+        task = []
+        for c in range(n_clusters):
+            cand = [k for k in avail if cluster_of[k] == c]
+            if not cand:
+                continue
+            cand.sort(key=lambda k: (len(holders[k]), k))
+            mid = len(cand) // 2
+            start = max(0, min(len(cand) - per, mid - per // 2))
+            task.extend(cand[start:start + per])
+        task = task[:task_size]
+    elif task_mode == "hard":
         task = by_rarity[:task_size]
     elif task_mode == "easy":
         task = by_rarity[-task_size:]
+    elif task_mode == "medium":
+        # 取“中等稀有”的技能：持有人数位于中位数附近（通常十几到几十人）。
+        # 这档最能让 α 产生真实代价——太热门的技能人人都会，双人覆盖不花钱；
+        # 太稀有的技能只有两三个人会，req=2 直接把可选范围锁死。
+        mid = len(by_rarity) // 2
+        start = max(0, min(len(by_rarity) - task_size, mid - task_size // 2))
+        task = by_rarity[start:start + task_size]
     else:                                    # mixed
         half = task_size // 2
         rare_part = by_rarity[:half]
