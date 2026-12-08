@@ -284,6 +284,7 @@ def generate_instance(name: str,
         cost=cost,
         task=sorted(task),
         req={k: 1 for k in task},            # 默认基础版本，由 apply_alpha 调整
+        weight={k: 1.0 for k in task},
     )
 
 
@@ -327,6 +328,8 @@ def load_instance(path: str) -> TeamInstance:
         cost=data["cost"],
         task=data["task"],
         req={int(k): v for k, v in data["req"].items()},
+        weight={int(k): v for k, v in data.get("weight", {}).items()},
+        max_size=data.get("max_size"),
     )
 
 

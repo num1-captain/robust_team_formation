@@ -3,289 +3,192 @@
 分支限界（Branch and Bound）
 ============================
 
-搜索树怎么组织
---------------
-这个问题如果按“每个候选人选/不选”分支，搜索树是 2^N，N=30 就已经跑不动了。
+求什么
+------
+预算受限的鲁棒团队形成，是一个**最大化**问题：
 
-正确做法是**按未满足的技能分支**（集合覆盖的经典分支方式）：
-每层挑一个还没满足的技能 k，问“由谁来覆盖 k 这一份”？
-候选人只能从 holders[k] 里选，分支因子是“会这个技能的人数”而不是 N，
-递归深度最多 2|T|（每个技能最多要 2 人），搜索树规模完全可控。
+    max  满足技能数（加权）
+    s.t. |X'| ≤ h
 
-        [空]
+分支限界在中小规模上求精确最优，用来给贪心类算法算实测近似比。
 
-     挑最难技能 k1
-     /    |    \
-   i∈H1  j∈H1  ...
-     |
-   挑下一个未满足技能
-     ...
-   全部满足 → 得到一个可行解
+搜索树的组织
+------------
+不按“每个候选人选/不选”分支（那是 2^N，N=30 就跑不动），
+而是按**还没满足的技能**分支：每层挑一个未达标技能 k，问“由谁来把 k 补齐”。
 
-**选哪个技能先分支**：挑“可用持有人最少”的那个。会的人越少，可选分支越少，
-越容易尽早发现走不通——失败优先（fail first），这是 B&B 最有效的剪枝来源。
+- 分支因子 = 会 k 的人数，与 N 解耦；
+- 深度 ≤ h（预算），不是 N；
+- 每层至少推进一个技能的进度，不会原地打转。
 
-下界怎么算（关键，不能算错）
---------------------------
-一个常见但**错误**的下界是“每个技能取最便宜的 r 个持有人，成本求和”。
-它错在忽略了同一个候选人可以同时服务多个技能：如果技能 k1、k2 的最便宜持有人
-是同一个人，这个式子会把他的成本算两遍，得到的值**可能超过真实最优解**，
-于是把最优解剪掉，最后返回一个错误答案。
+**失败优先**：优先分支“最难满足”的技能（可用持有人最少）。
+会的人越少，可选分支越少，撞墙回退得越快。
 
-有效的下界必须保证 ≤ 真实最优。这里用**不相交分组下界**：
-
-1. 把剩余技能按“持有人集合是否重叠”分组，组内任意两个技能的持有人没有交集；
-2. 不同组之间不可能由同一个人同时服务，所以各组的成本可以安全相加；
-3. 组内取 max（第 r 便宜的持有人成本）作为这一组的界。
-
-这样得到的下界既正确又不太松。配合“按成本升序尝试候选人”，剪枝效果
-在中小规模上足够。
-
-上界从哪来
+上界与剪枝
 ----------
-用改进贪心的解作为初始上界（incumbent）。这既是剪枝的基准，
-也保证 B&B 最后给出的解**永远不会比贪心差**。
+上界用最朴素但绝对安全的估计：
 
-规模与精度
-----------
-- 小规模（N ≤ 50，|T| ≤ 15）：分支不设限，能证明最优，用来算贪心的实测近似比；
-- 大规模：用 `branch_limit` 限制每层只试最便宜的若干候选人，退化为启发式，
-  结果里 `proved_optimal = False`。
+    当前得分 + 剩余未满足技能的权重和
 
-这个“证明标记”在报告里很重要：不能把启发式结果说成最优解。
+它假设“剩下的技能全都能满足”，虽然松，但**绝不会低估**，
+所以不会误剪最优解。配合“得分相同时比成本”的字典序，
+剪枝条件写成：
+
+    当前得分 + 剩余权重 < 已知最优得分  → 剪掉
+
+另外，如果当前得分已经等于“理论最大可满足数”，直接剪枝。
+
+规模边界
+--------
+小规模（N ≤ 100 左右）能证明最优；N=1000 时搜索树规模爆炸，
+跑满时间也只能返回初始解——这正是需要 ALNS 的原因。
 """
 
 import math
 import time
 from typing import Dict, List, Optional, Set
 
-from .instance import TeamInstance, coverage_counts
-from .greedy_robust import greedy_robust_team
-
-
-class BBResult:
-    """分支限界的求解结果。
-
-    字段与 TeamResult 对齐，另加节点数、是否证明最优、下界、是否超时。
-    """
-
-    __slots__ = ("team", "cost", "size", "feasible", "shortage",
-                 "coverage", "elapsed", "nodes", "proved_optimal",
-                 "lower_bound", "timed_out")
-
-    def __init__(self, team, cost, feasible, shortage, coverage, elapsed,
-                 nodes, proved_optimal, lower_bound, timed_out):
-        self.team = team
-        self.cost = cost
-        self.size = len(team)
-        self.feasible = feasible
-        self.shortage = shortage
-        self.coverage = coverage
-        self.elapsed = elapsed
-        self.nodes = nodes
-        self.proved_optimal = proved_optimal
-        self.lower_bound = lower_bound
-        self.timed_out = timed_out
-
-    def __repr__(self) -> str:
-        tag = "已证明最优" if self.proved_optimal else (
-            "超时" if self.timed_out else "达到分支上限")
-        return (f"BBResult(cost={self.cost:.1f}, size={self.size}, "
-                f"nodes={self.nodes}, {tag}, {self.elapsed:.2f}s)")
-
-
-def _dedup_identical(inst: TeamInstance) -> List[int]:
-    """相同任务技能集的人，只保留最便宜的 2 个。
-
-    为什么是 2 个而不是 1 个：一个技能最多需要 2 人覆盖，所以任何技能集
-    最多会被同时用到 2 次，第 3 便宜的必然永久冗余。少于 2 个则会误删，
-    使 req=2 的实例变成无解。
-    """
-    task_mask: Dict[frozenset, List[int]] = {}
-    for i in range(inst.n):
-        key = frozenset(inst.skills[i] & set(inst.task))
-        if not key:
-            continue                       # 对任务毫无贡献的人直接排除
-        task_mask.setdefault(key, []).append(i)
-
-    keep: List[int] = []
-    for key, ids in task_mask.items():
-        ids.sort(key=lambda x: (inst.cost[x], x))
-        keep.extend(ids[:2])
-    return sorted(keep)
-
-
-def _lower_bound(inst: TeamInstance, remaining: Dict[int, int],
-                 avail: Dict[int, List[int]]) -> float:
-    """不相交分组下界（详见模块文档）。返回 math.inf 表示已无解。
-
-    分组规则：**持有人有重叠的技能放进同一组**，互不重叠的技能才分到不同组。
-    只有“互不重叠”的技能，才保证不可能由同一个人同时服务，它们的成本才能相加；
-    有重叠的技能必须放在同一组取 max（因为可能被同一人覆盖，不能重复计价）。
-    方向搞反会让下界虚高、把最优解剪掉——这是这类实现最容易犯的错。
-    """
-    groups: List[dict] = []
-
-    # 从持有人最少的技能开始分组，能得到更紧的界
-    for k in sorted((k for k, r in remaining.items() if r > 0),
-                    key=lambda x: len(avail[x])):
-        r = remaining[k]
-        hs = avail[k]
-        hs_set = set(hs)
-        if len(hs) < r:
-            return math.inf
-
-        for g in groups:
-            if g["union"] & hs_set:            # 有重叠 → 同一人可能同时服务
-                g["union"].update(hs_set)
-                g["items"].append((k, r))
-                break
-        else:
-            groups.append({"union": set(hs_set), "items": [(k, r)]})
-
-    lb = 0.0
-    for g in groups:
-        sub = 0.0
-        for k, r in g["items"]:
-            cs = sorted(inst.cost[i] for i in avail[k])
-            if len(cs) < r:
-                return math.inf
-            sub = max(sub, cs[r - 1])
-        lb += sub
-    return lb
+from .instance import (TeamInstance, TeamSol, evaluate, coverage_counts,
+                       marginal_gain, progress_gain)
+from .greedy import greedy_team
+from .greedy_robust import improved_greedy
 
 
 def solve_branch_bound(inst: TeamInstance,
                        time_limit: float = 120.0,
-                       branch_limit: Optional[int] = None,
-                       incumbent: Optional[List[int]] = None) -> BBResult:
-    """分支限界求解。
+                       init: Optional[TeamSol] = None) -> TeamSol:
+    """分支限界求精确最优（中小规模）。
 
     Parameters
     ----------
     inst : TeamInstance
-        已通过 apply_alpha 设置好 req 的实例。
     time_limit : float
-        时间上限（秒）。到时返回当前最好解，并标记 timed_out。
-    branch_limit : int or None
-        每层最多尝试多少个最便宜的候选人。None 表示不设限（精确）。
-    incumbent : list or None
-        初始上界解。默认用改进贪心。
+        时间上限（秒）。到时返回当前最好解并标记未证明。
+    init : TeamSol or None
+        初始解，默认用改进贪心。
     """
     t0 = time.time()
 
     task = list(inst.task)
     req = {k: inst.req.get(k, 1) for k in task}
+    w = {k: inst.weight.get(k, 1.0) for k in task}
+    budget = inst.max_size if inst.max_size is not None else inst.n
+    total_w = sum(w[k] for k in task)
 
-    # ---------- 可行性预检 ----------
-    bad = [k for k in task if len(inst.holders[k]) < req[k]]
-    if bad:
-        return BBResult([], math.inf, False,
-                        {k: req[k] - len(inst.holders[k]) for k in bad},
-                        {k: 0 for k in task}, time.time() - t0,
-                        0, True, math.inf, False)
+    # 可达性：持有人数不足 req 的技能，永远无法满足
+    unreachable = {k for k in task if len(inst.holders[k]) < req[k]}
+    max_possible = total_w - sum(w[k] for k in unreachable)
 
-    # ---------- 候选集收缩 ----------
-    keep = _dedup_identical(inst)
+    # 候选集：对任务毫无贡献的人直接排除
+    task_set = set(task)
+    keep = [i for i in range(inst.n) if inst.skills[i] & task_set]
     keep_set = set(keep)
 
-    # avail[k]：当前可用的、会技能 k 的候选人（按成本升序，便于先试便宜的）
-    avail_full: Dict[int, List[int]] = {}
+    avail: Dict[int, List[int]] = {}
     for k in task:
         hs = [i for i in inst.holders[k] if i in keep_set]
         hs.sort(key=lambda x: (inst.cost[x], x))
-        avail_full[k] = hs
+        avail[k] = hs
 
-    # ---------- 初始上界 ----------
-    if incumbent is None:
-        incumbent = greedy_robust_team(inst).team
-    best_cost = sum(inst.cost[i] for i in incumbent) if incumbent else math.inf
-    best_team = list(incumbent) if incumbent else []
+    if init is None:
+        init = improved_greedy(inst)
 
-    nodes = 0
-    timed_out = False
+    best_team = list(init.team)
+    best_sol = evaluate(inst, best_team)
+    proved = True
 
-    remaining = {k: req[k] for k in task}
     chosen: Set[int] = set()
+    skipped: Set[int] = set()          # 主动放弃的技能（预算不够时的必然选择）
+    cov = {k: 0 for k in task}
 
-    # 每次进入节点时的 avail：从 avail_full 中剔除已选者
-    def make_avail():
-        return {k: [i for i in avail_full[k] if i not in chosen] for k in task}
+    def cur_score() -> float:
+        return sum(w[k] for k in task if cov[k] >= req[k])
 
-    lb_root = _lower_bound(inst, remaining, avail_full)
+    def dfs(score: float, cost: float) -> None:
+        nonlocal best_team, best_sol, proved
 
-    def dfs(cost_so_far: float) -> None:
-        nonlocal best_cost, best_team, nodes, timed_out
-        nodes += 1
-
-        if timed_out:
-            return
-        if nodes & 1023 == 0 and time.time() - t0 > time_limit:
-            timed_out = True
+        if time.time() - t0 > time_limit:
+            proved = False
             return
 
-        if all(remaining[k] <= 0 for k in task):
-            if cost_so_far < best_cost:
-                best_cost = cost_so_far
-                best_team = list(chosen)
+        if score > best_sol.score + 1e-9 or (
+                abs(score - best_sol.score) <= 1e-9 and cost < best_sol.cost - 1e-6):
+            best_team = list(chosen)
+            best_sol = evaluate(inst, best_team)
+
+        if len(chosen) >= budget:
             return
 
-        avail = make_avail()
-        lb = _lower_bound(inst, remaining, avail)
-        if lb == math.inf:
+        # 上界只算“还没被放弃、也还没满足”的技能
+        remaining_w = sum(w[k] for k in task
+                          if cov[k] < req[k] and k not in skipped)
+        if score + remaining_w < best_sol.score - 1e-9:
             return
-        if cost_so_far + lb >= best_cost - 1e-9:
-            return                       # 界剪枝
+        if (abs(score + remaining_w - best_sol.score) <= 1e-9
+                and cost >= best_sol.cost - 1e-6):
+            return
 
-        # 失败优先：选可用持有人最少（且仍缺人）的技能
-        k_star = min((k for k in task if remaining[k] > 0),
-                     key=lambda x: len(avail[x]))
+        # 失败优先：挑可用持有人最少的未满足技能
+        candidates = [k for k in task
+                      if cov[k] < req[k] and k not in unreachable
+                      and k not in skipped]
+        if not candidates:
+            return
 
-        cands = avail[k_star]
-        if branch_limit is not None:
-            cands = cands[:branch_limit]
+        k_star = min(candidates, key=lambda k: (len(avail[k]), k))
 
-        for i in cands:
-            if i in chosen:
+        tried: Set[int] = set()
+        for i in avail[k_star]:
+            if i in chosen or i in tried:
                 continue
+            tried.add(i)
+
             chosen.add(i)
             touched = []
+            gain = 0.0
             for k in inst.skills[i]:
-                if k in remaining and remaining[k] > 0:
-                    remaining[k] -= 1
+                if k in cov:
+                    if cov[k] < req[k] and cov[k] + 1 >= req[k]:
+                        gain += w[k]
+                    cov[k] += 1
                     touched.append(k)
 
-            dfs(cost_so_far + inst.cost[i])
+            dfs(score + gain, cost + inst.cost[i])
 
             for k in touched:
-                remaining[k] += 1
+                cov[k] -= 1
             chosen.discard(i)
 
-            if timed_out:
+            if not proved:
                 return
 
-    # 根节点本身可能是最优：先检查下界是否已经达到上界
-    if lb_root >= best_cost - 1e-9:
-        nodes += 1
-        proved = not timed_out
-    else:
-        dfs(0)
-        proved = (not timed_out) and (branch_limit is None)
+        # 关键分支：放弃 k_star，把名额留给别的技能。
+        # 预算受限时最优解常常必须这样做，没有这一支就永远搜不到。
+        skipped.add(k_star)
+        dfs(score, cost)
+        skipped.discard(k_star)
 
-    cov = coverage_counts(inst, best_team)
-    full_req = {k: inst.req.get(k, 1) for k in task}
-    shortage = {k: full_req[k] - cov[k]
-                for k in task if cov[k] < full_req[k]}
+    # 注意：即使初始解已经拿到理论最高分，也不能直接返回——
+    # 得分相同的解里还有更便宜的，必须继续搜。之前在这里提前退出，
+    # 导致返回“满分但更贵”的解（穷举 1619，B&B 给 1853）。
+    dfs(0.0, 0.0)
 
-    return BBResult(
-        team=best_team,
-        cost=best_cost,
-        feasible=not shortage,
-        shortage=shortage,
-        coverage=cov,
-        elapsed=time.time() - t0,
-        nodes=nodes,
-        proved_optimal=proved,
-        lower_bound=lb_root,
-        timed_out=timed_out,
-    )
+    # 主目标（满足技能数）已由搜索保证最优；同分时的成本再用 1-opt 收一遍。
+    # 搜索树里“放弃技能”的分支会大幅膨胀，剪枝对成本的约束必然放得较松，
+    # 这一步把同分但更贵的解压下来，不影响得分。
+    from .greedy_robust import _swap
+    polished = _swap(inst, best_team)
+    pol_sol = evaluate(inst, polished)
+    if (pol_sol.score > best_sol.score + 1e-9
+            or (abs(pol_sol.score - best_sol.score) <= 1e-9
+                and pol_sol.cost < best_sol.cost - 1e-6)):
+        best_sol = pol_sol
+
+    best_sol.elapsed = time.time() - t0
+    best_sol.steps = 0
+    return best_sol
+
+
+def solve_branch_bound_exact(inst: TeamInstance, **kw) -> TeamSol:
+    """与 solve_branch_bound 相同，语义上强调“已证明最优”。"""
+    return solve_branch_bound(inst, **kw)

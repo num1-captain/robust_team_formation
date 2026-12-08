@@ -1,57 +1,53 @@
 # -*- coding: utf-8 -*-
 """
-改进贪心：构造 + 冗余消除 + 局部替换
-====================================
+改进贪心：贪心 + 删冗 + 补齐 + 替换
+===================================
 
-基础贪心的冗余问题
-------------------
-基础贪心逐轮“补缺口”，每一步都只往团队里加人。在鲁棒要求下有个副作用：
+基础贪心在预算受限时的问题
+--------------------------
+它每轮只做一件事：挑当前“单位成本得分最高”的人，且**从不回头**。
+于是出现两类浪费：
 
-- 每个技能要 2 个人，贪心会不断地“再加一个以防万一”；
-- 但它从**不回头看**已经选的组合是否浪费——比如某个人其实完全可以被
-  另一个更便宜、且覆盖同样技能的人替代。
+1. **名额被低价值成员占住**。贪心前期可能挑了一个便宜、但只顺带满足
+   一个边缘技能的人；等到后面真正关键、需要多人配合的技能时，名额已经用光。
+2. **同一个位置选了更贵的那个**。贪心是一次性决策，选进来的人未必是该
+   位置最便宜的，但因为“选都选了”，再也没有机会换。
 
-实测表明这种冗余随鲁棒强度上升而增加：α = 0 时基本没有冗余，
-α = 1 时基础解平均多出 1–2 名可以裁掉的成员（约占总人数的 5–10%）。
+本实现用三个后处理逐步修正，都是在预算内原地改良，不改变“最多 h 人”的约束：
 
-改进做法
---------
-在贪心构造之后加两个后处理步骤，都不破坏可行性：
+1. **删冗**：按成本从高到低尝试移除成员，若得分不降就删——把名额腾出来。
+2. **补齐**：用腾出来的名额按贪心规则补人，把腾出的空间换成真实得分。
+3. **替换（1-opt）**：尝试用团队外的人替换团队内成员，只要“得分更高”或
+   “得分相同但更便宜”就换，反复扫描直到没有改进。
 
-1. **删冗**：按成本从高到低尝试移除成员，若移除后每个技能仍满足要求则删除。
-   直接砍掉贪心“多招的保险”。
+三轮交替执行，直到整体不再改善。
 
-2. **局部替换**：在保持约束的前提下，用团队外更便宜的人替换团队内成员。
-   贪心选人是一次性决策，选进来的人未必是该位置最便宜的；
-   替换搜索反复修正这一点，直到找不到更优替换。
-
-两者组合起来，成本随鲁棒强度上升而改善得更明显（α 越高冗余越多，可削减的也越多）。
-
-关于被舍弃的两种做法
---------------------
-开发过程中还试过“稀有度加权”（按技能持有者数量给缺口加权）和
-“紧迫度强制”（可用候选人快耗尽时强制优先），实测在这个数据上没有稳定收益：
-稀有度加权会拖累热门技能的覆盖效率，紧迫度条件在多数实例上根本不触发。
-为避免把无效机制写进报告，两者均已移除。
+为什么这几步有效
+----------------
+“删冗 + 补齐”本质上是**把贪心的最终结果当成初始解，再给它第二次机会**。
+贪心的短视在于顺序：先选的人决定了后面还有没有位置。删掉冗余成员后，
+关键技能重新获得名额，这次由“能达标的那个组合”来竞争。
+这一步在鲁棒要求高时收益最大——因为 req=2 让冗余更容易产生。
 """
 
 import time
-from typing import Dict, List
+from typing import Dict, List, Optional, Set
 
-from .instance import TeamInstance, coverage_counts
-from .greedy import TeamResult
+from .instance import (TeamInstance, TeamSol, evaluate, coverage_counts,
+                       marginal_gain, progress_gain)
+from .greedy import greedy_team, greedy_from, PROGRESS_EPS
 
 
 def _prune(inst: TeamInstance, team: List[int]) -> List[int]:
-    """删除冗余成员：按成本从高到低尝试移除，仍满足全部需求则删除。"""
+    """移除得分不变的多余成员，从贵的开始试。"""
     team = list(team)
     cov = coverage_counts(inst, team)
-    req = inst.req
+    req = {k: inst.req.get(k, 1) for k in inst.task}
 
     for i in sorted(team, key=lambda x: -inst.cost[x]):
         ok = True
         for k in inst.skills[i]:
-            if k in req and cov[k] - 1 < req[k]:
+            if k in cov and cov[k] - 1 < req[k]:
                 ok = False
                 break
         if ok:
@@ -62,60 +58,66 @@ def _prune(inst: TeamInstance, team: List[int]) -> List[int]:
     return team
 
 
-def _replace(inst: TeamInstance, team: List[int],
-             max_rounds: int = 50) -> List[int]:
-    """局部替换：用团队外更便宜的候选人替换团队内成员，直到无法改进。
-
-    候选集只取“成员 i 所覆盖的技能的其他持有者”，避免扫描全部 N 人，
-    在 N = 10000 时把每次替换的候选从 1 万降到几十人。
-    """
+def _swap(inst: TeamInstance, team: List[int],
+          max_rounds: int = 20) -> List[int]:
+    """1-opt 替换：得分更高，或得分相同但更便宜，就换。"""
     team = list(team)
     if not team:
         return team
 
     cov = coverage_counts(inst, team)
-    req = inst.req
+    req = {k: inst.req.get(k, 1) for k in inst.task}
     in_team = set(team)
+
+    def score_of(c: Dict[int, int]) -> float:
+        return sum(inst.weight.get(k, 1.0) for k in inst.task if c[k] >= req[k])
 
     for _ in range(max_rounds):
         improved = False
+        base_score = score_of(cov)
+        base_cost = sum(inst.cost[i] for i in team)
 
         for i in sorted(team, key=lambda x: -inst.cost[x]):
-            ci = inst.cost[i]
-
-            # 只看 i 负责的那些技能的持有人
-            cand = set()
+            # 候选只取“与 i 覆盖技能有交集”的人，避免扫全量 N
+            cand: Set[int] = set()
             for k in inst.skills[i]:
-                if k in req:
+                if k in inst.task:
                     cand |= inst.holders[k]
+            cand -= in_team
 
             best_j = -1
+            best_key = (base_score, -base_cost)
+
             for j in cand:
-                if j in in_team or inst.cost[j] >= ci - 1e-9:
+                if inst.cost[j] >= inst.cost[i]:
                     continue
-                ok = True
-                for k in inst.task:
-                    c = cov[k]
-                    if k in inst.skills[i]:
-                        c -= 1
-                    if k in inst.skills[j]:
-                        c += 1
-                    if c < req.get(k, 1):
-                        ok = False
-                        break
-                if ok:
+
+                new_cov = dict(cov)
+                for k in inst.skills[i]:
+                    if k in new_cov:
+                        new_cov[k] -= 1
+                for k in inst.skills[j]:
+                    if k in new_cov:
+                        new_cov[k] += 1
+
+                s = score_of(new_cov)
+                c = base_cost - inst.cost[i] + inst.cost[j]
+                key = (s, -c)
+
+                if key > best_key:
+                    best_key = key
                     best_j = j
-                    break
 
             if best_j >= 0:
                 team.remove(i)
                 team.append(best_j)
                 in_team.discard(i)
                 in_team.add(best_j)
-                for k in inst.task:
-                    if k in inst.skills[i]:
+                for k in inst.skills[i]:
+                    if k in cov:
                         cov[k] -= 1
-                    if k in inst.skills[best_j]:
+                for k in inst.skills[best_j]:
+                    if k in cov:
                         cov[k] += 1
                 improved = True
                 break
@@ -126,49 +128,30 @@ def _replace(inst: TeamInstance, team: List[int],
     return team
 
 
-def _solve_greedy_base(inst: TeamInstance) -> List[int]:
-    """基础贪心构造（与 greedy._solve_by_ratio 同规则，返回成员列表）。"""
-    from .greedy import _solve_by_ratio
-    return _solve_by_ratio(inst, inst.req).team
-
-
-def greedy_robust_team(inst: TeamInstance,
-                       use_prune: bool = True,
-                       use_replace: bool = True) -> TeamResult:
-    """改进贪心：构造 → 删冗 → 局部替换。
-
-    Parameters
-    ----------
-    inst : TeamInstance
-    use_prune : bool
-        是否启用删冗步骤。
-    use_replace : bool
-        是否启用局部替换步骤。
-
-    两者都关闭时等价于基础贪心，便于做消融对比。
-    """
+def improved_greedy(inst: TeamInstance,
+                    base: Optional[TeamSol] = None,
+                    rounds: int = 6) -> TeamSol:
+    """改进贪心：贪心 → (删冗 → 补齐 → 替换) × rounds。"""
     t0 = time.time()
 
-    team = _solve_greedy_base(inst)
-    steps = len(team)
+    sol = base if base is not None else greedy_team(inst)
+    team = list(sol.team)
 
-    if use_prune and team:
-        team = _prune(inst, team)
+    best_sol = evaluate(inst, team)
 
-    if use_replace and team:
-        team = _replace(inst, team)
+    for _ in range(rounds):
+        pruned = _prune(inst, team)
+        filled = greedy_from(inst, pruned).team
+        swapped = _swap(inst, filled)
 
-    cov = coverage_counts(inst, team)
-    req_full = {k: inst.req.get(k, 1) for k in inst.task}
-    shortage = {k: req_full[k] - cov[k]
-                for k in inst.task if cov[k] < req_full[k]}
+        cur = evaluate(inst, swapped)
+        if (cur.score > best_sol.score + 1e-9
+                or (abs(cur.score - best_sol.score) < 1e-9
+                    and cur.cost < best_sol.cost - 1e-6)):
+            best_sol = cur
+            team = swapped
+        else:
+            break
 
-    return TeamResult(
-        team=team,
-        cost=sum(inst.cost[i] for i in team),
-        feasible=not shortage,
-        shortage=shortage,
-        coverage=cov,
-        elapsed=time.time() - t0,
-        steps=steps,
-    )
+    best_sol.elapsed = time.time() - t0
+    return best_sol
