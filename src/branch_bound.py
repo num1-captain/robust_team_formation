@@ -119,9 +119,11 @@ def solve_branch_bound(inst: TeamInstance,
         if len(chosen) >= budget:
             return
 
-        # 上界只算“还没被放弃、也还没满足”的技能
-        remaining_w = sum(w[k] for k in task
-                          if cov[k] < req[k] and k not in skipped)
+        # 上界必须把所有未满足技能都算进来——包括之前"放弃"过的。
+        # 放弃只是在搜索树里不再主动为它选人，但后续选的人完全可能顺带
+        # 覆盖它，得分照样会涨。若把放弃的技能从上界里剔除，上界就会低估，
+        # 进而把最优解剪掉（实测导致 B&B 得分低于贪心）。
+        remaining_w = sum(w[k] for k in task if cov[k] < req[k])
         if score + remaining_w < best_sol.score - 1e-9:
             return
         if (abs(score + remaining_w - best_sol.score) <= 1e-9
@@ -186,6 +188,8 @@ def solve_branch_bound(inst: TeamInstance,
 
     best_sol.elapsed = time.time() - t0
     best_sol.steps = 0
+    # 只有完整搜完才敢说最优；超时的话返回的只是"目前最好的解"
+    best_sol.proved = proved
     return best_sol
 
 

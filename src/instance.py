@@ -113,10 +113,10 @@ class TeamSol:
     """团队求解结果。"""
 
     __slots__ = ("team", "score", "covered", "cost", "size", "feasible",
-                 "shortage", "coverage", "elapsed", "steps")
+                 "shortage", "coverage", "elapsed", "steps", "proved")
 
     def __init__(self, team, score, covered, cost, feasible, shortage,
-                 coverage, elapsed, steps=0):
+                 coverage, elapsed, steps=0, proved=True):
         self.team = team                # 成员编号
         self.score = score              # 满足技能的加权和（主目标）
         self.covered = covered          # 满足的技能个数
@@ -127,6 +127,9 @@ class TeamSol:
         self.coverage = coverage        # 各技能覆盖人数
         self.elapsed = elapsed
         self.steps = steps
+        # 是否已证明最优。只有分支限界在未超时的情况下才能置 True，
+        # 启发式算法一律 False——报告里绝不能把启发式结果说成最优。
+        self.proved = proved
 
     def __repr__(self) -> str:
         return (f"TeamSol(覆盖={self.covered}/{self.covered + len(self.shortage)}, "
@@ -151,7 +154,7 @@ def coverage_counts(inst: TeamInstance, team: List[int]) -> Dict[int, int]:
 
 
 def evaluate(inst: TeamInstance, team: List[int], elapsed: float = 0.0,
-             steps: int = 0) -> TeamSol:
+             steps: int = 0, proved: bool = False) -> TeamSol:
     """评估一个团队：满足数、得分、成本、缺口。"""
     cov = coverage_counts(inst, team)
     req = {k: inst.req.get(k, 1) for k in inst.task}
@@ -172,6 +175,7 @@ def evaluate(inst: TeamInstance, team: List[int], elapsed: float = 0.0,
         coverage=cov,
         elapsed=elapsed,
         steps=steps,
+        proved=proved,
     )
 
 

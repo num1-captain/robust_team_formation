@@ -89,9 +89,9 @@ def _swap(inst: TeamInstance, team: List[int],
             best_key = (base_score, -base_cost)
 
             for j in cand:
-                if inst.cost[j] >= inst.cost[i]:
-                    continue
-
+                # 注意不能加“只换更便宜的人”这个限制：人数预算固定为 h，
+                # 换人不会让人数变多，成本只是同分时的次级指标。
+                # 一个更贵但能多满足技能的人，该换就得换。
                 new_cov = dict(cov)
                 for k in inst.skills[i]:
                     if k in new_cov:
@@ -130,8 +130,22 @@ def _swap(inst: TeamInstance, team: List[int],
 
 def improved_greedy(inst: TeamInstance,
                     base: Optional[TeamSol] = None,
-                    rounds: int = 6) -> TeamSol:
-    """改进贪心：贪心 → (删冗 → 补齐 → 替换) × rounds。"""
+                    rounds: int = 6,
+                    use_prune: bool = True,
+                    use_fill: bool = True,
+                    use_swap: bool = True) -> TeamSol:
+    """改进贪心：贪心 → (删冗 → 补齐 → 替换) × rounds。
+
+    Parameters
+    ----------
+    use_prune : bool
+        是否启用删冗。注意删冗会腾出名额、得分下降，必须配合补齐才有意义，
+        单独使用不构成一个有效算法（消融时按"删冗+补齐"作为一组）。
+    use_fill : bool
+        是否在删冗后用腾出的名额重新补人。
+    use_swap : bool
+        是否启用 1-opt 替换。
+    """
     t0 = time.time()
 
     sol = base if base is not None else greedy_team(inst)
@@ -140,16 +154,28 @@ def improved_greedy(inst: TeamInstance,
     best_sol = evaluate(inst, team)
 
     for _ in range(rounds):
-        pruned = _prune(inst, team)
-        filled = greedy_from(inst, pruned).team
-        swapped = _swap(inst, filled)
+        cur_team = list(team)
+        removed = set()
 
-        cur = evaluate(inst, swapped)
+        if use_prune:
+            pruned = _prune(inst, cur_team)
+            # 记下被删掉的人。补齐时必须让他们的效率打折，否则贪心会
+            # 原样把他们选回来，"删了再补"等于什么也没做（实测消融收益为 0）。
+            removed = set(cur_team) - set(pruned)
+            cur_team = pruned
+
+        if use_fill:
+            cur_team = greedy_from(inst, cur_team, banned=removed).team
+
+        if use_swap:
+            cur_team = _swap(inst, cur_team)
+
+        cur = evaluate(inst, cur_team)
         if (cur.score > best_sol.score + 1e-9
                 or (abs(cur.score - best_sol.score) < 1e-9
                     and cur.cost < best_sol.cost - 1e-6)):
             best_sol = cur
-            team = swapped
+            team = cur_team
         else:
             break
 
