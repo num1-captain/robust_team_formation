@@ -6,7 +6,6 @@ venv/
 
 # 生成的数据（由脚本按种子重现，不纳入版本管理）
 data/*.json
-results/*.csv
 results/*.json
 figures/
 
@@ -18,3 +17,13 @@ docs/
 .idea/
 Thumbs.db
 .DS_Store
+
+# 实验结果 CSV 与运行日志：纳入版本管理
+# 它们是报告的直接数据来源，体积很小（几十 KB）。纳入后队友不必重跑
+# 30 分钟就能拿到全部数字，也便于核对复现结果是否一致。
+!results/*.csv
+!results_*.txt
+
+# 临时文件
+*.part
+probe*.txt
