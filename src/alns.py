@@ -177,9 +177,11 @@ def alns_team(inst: TeamInstance,
             return True
         return False
 
+    iters = 0
     for it in range(max_iter):
         if time.time() - t0 > time_limit:
             break
+        iters = it + 1
 
         di = rng.choices(range(len(destroy_ops)), weights=dw)[0]
         ri = rng.choices(range(len(repair_topk)), weights=rw)[0]
@@ -231,5 +233,5 @@ def alns_team(inst: TeamInstance,
                 rs[i], rc[i] = 0.0, 0
 
     best_sol.elapsed = time.time() - t0
-    best_sol.steps = max_iter
+    best_sol.steps = iters          # 实际跑完的轮数（早停或时间到都如实记录）
     return best_sol

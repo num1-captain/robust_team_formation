@@ -73,3 +73,22 @@ def build_instance(n: int, alpha: float, seed: int = 1):
     apply_alpha(inst, alpha)
     inst.max_size = p["budget"]
     return inst
+
+
+# ---------------------------------------------------------------- 真实数据实验
+#
+# 数据为 data/DBLP_DataSet.txt（5641 位作者、3887 个技能）。
+# 规模上限受真实数据人数限制，因此梯度取 1000–5000 五档。
+REAL_SCALES = [1000, 2000, 3000, 4000, 5000]
+
+# 每个规模的时间预算（秒）。真实实例的技能集只有 6 人左右持有，
+# 单轮修复比合成实例便宜，但仍按规模递增给时间，保证收敛程度可比。
+REAL_TIME = {1000: 15, 2000: 20, 3000: 25, 4000: 35, 5000: 50}
+
+REAL_SEEDS = [1, 2, 3, 4, 5]
+
+
+def build_real(n: int, alpha: float, seed: int = 1):
+    """按统一配置构造真实数据实例。"""
+    from src.real_data import build_real_instance
+    return build_real_instance(n, alpha, seed=seed)
