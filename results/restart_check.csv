@@ -1,0 +1,16 @@
+﻿seed,variant,covered,iters
+1,base,23,907
+2,base,24,812
+3,base,22,849
+4,base,25,843
+5,base,22,798
+1,clip_no_restart,26,3903
+2,clip_no_restart,26,4019
+3,clip_no_restart,29,3976
+4,clip_no_restart,27,4005
+5,clip_no_restart,29,3947
+1,clip_restart_reset,27,4172
+2,clip_restart_reset,26,4193
+3,clip_restart_reset,29,4166
+4,clip_restart_reset,27,4225
+5,clip_restart_reset,29,4148
