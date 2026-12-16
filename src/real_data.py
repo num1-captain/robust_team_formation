@@ -12,8 +12,8 @@ data/DBLP_DataSet.txt
     yu xu =  search, pix, data, handling, xml, dbms, parallel, hadoop, ...
     iosif lazaridis =  quality, queries, approximate
 
-共 5416 位作者。这是团队形成问题研究中的标准 DBLP 派生数据：作者取自
-数据库/数据挖掘领域主要会议，技能取自其论文标题中出现过的技术词。
+共 5641 位作者、3887 个技能。这是团队形成问题研究中的标准 DBLP 派生数据：
+作者取自数据库/数据挖掘领域主要会议，技能取自其论文标题中出现过的技术词。
 
 出处
 ----
@@ -24,8 +24,8 @@ networks. KDD '09, 467–476.（作者至少 3 篇论文、技能取自其论文
 
 实例构造
 --------
-真实数据只有 5416 人，达不到 N=10000，因此规模梯度取 1000–5000 五档。
-每一档从 5416 人中抽样 N 位作者（同一种子下各 α 共用同一批人，保证可比），
+真实数据只有 5641 人，达不到 N=10000，因此规模梯度取 1000–5000 五档。
+每一档从 5641 人中抽样 N 位作者（同一种子下各 α 共用同一批人，保证可比），
 再从技能池中挑「中等稀有度」的技能作为任务需求：
 
 - 太热门的技能（持有者超过样本 25%）人手一个，req=2 不花任何代价；
@@ -39,19 +39,19 @@ networks. KDD '09, 467–476.（作者至少 3 篇论文、技能取自其论文
     c_i = 100 + 80 * |S_i| + ε,  ε ~ N(0, 30)
 
 即技能越多的人越贵（多面手薪资更高），但单位技能成本更低。
-这与合成数据使用同一模型，保证两组实验的成本口径一致。
+合成数据已经全部弃用，所有实验（包括分支限界的小规模验证）都在真实数据上构造实例。
 """
 
 import os
 import random
-from typing import Dict, List, Set, Tuple
+from typing import Dict, List, Optional, Set, Tuple
 
 from .instance import TeamInstance, apply_alpha
 
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DBLP_PATH = os.path.join(PROJECT_ROOT, "data", "DBLP_DataSet.txt")
 
-# 成本模型参数（与合成数据一致）
+# 成本模型参数
 COST_BASE = 100.0
 COST_PER_SKILL = 80.0
 COST_NOISE = 30.0
@@ -123,13 +123,14 @@ def build_real_instance(n: int,
                         alpha: float,
                         seed: int = 1,
                         avg_sample_band: Tuple[float, float] = (0.35, 0.65),
-                        data_path: str = DBLP_PATH) -> TeamInstance:
+                        data_path: str = DBLP_PATH,
+                        task_size: Optional[int] = None) -> TeamInstance:
     """构造一个真实数据实例。
 
     Parameters
     ----------
     n : int
-        抽样的候选人数（上限为真实数据 5416 人）。
+        抽样的候选人数（上限为真实数据 5641 人）。
     alpha : float
         鲁棒系数。
     seed : int
@@ -137,6 +138,9 @@ def build_real_instance(n: int,
     avg_sample_band : (float, float)
         任务技能从「按持有者人数升序排列」的技能列表的哪一段取，
         默认取 35%–65% 区间的起始位置，即中等稀有度区间。
+    task_size : int or None
+        任务技能数。默认 max(50, n // 20)；小规模验证（如分支限界对照）
+        可显式指定更小的值。
     """
     author_skills, vocab = load_dblp(data_path)
     names = sorted(author_skills)          # 固定顺序，保证可复现
@@ -168,12 +172,14 @@ def build_real_instance(n: int,
 
     # ---- 任务技能：中等稀有度
     # 过滤：持有者过少（req=2 不可行）或过多（人人都有、不花预算）
-    lo = 3
+    # 小样本（分支限界验证用）放松到持有者 ≥ 2，否则可选技能太少
+    lo = 2 if n < 60 else 3
     hi = max(lo + 1, int(0.25 * n))
     cand = [k for k in range(m) if lo <= len(holders[k]) <= hi]
     cand.sort(key=lambda k: (len(holders[k]), k))     # 稀有在前
 
-    t_size = max(50, n // 20)
+    t_size = task_size if task_size is not None else max(50, n // 20)
+    t_size = min(t_size, len(cand))
     start = int(len(cand) * avg_sample_band[0])
     chunk = cand[start:start + t_size]
     if len(chunk) < t_size:                           # 取到尾部不够，往前挪

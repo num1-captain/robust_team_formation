@@ -12,6 +12,9 @@
 2. **近似比**：中小规模下用分支限界的最优值作分母，
    算基础贪心、改进贪心、ALNS 的成本 / 最优成本。
    得分（满足技能数）必须完全相等，比的是"花的钱"。
+
+实例全部从真实 DBLP 数据中抽样构造（`src.real_data.build_real_instance`），
+只是把候选人数缩小到暴力枚举 / 分支限界算得动的范围（15–32 人）。
 """
 
 import itertools
@@ -21,7 +24,7 @@ import sys
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, PROJECT_ROOT)
 
-from src.generator import generate_instance
+from src.real_data import build_real_instance
 from src.instance import apply_alpha, evaluate
 from src.greedy import greedy_team
 from src.greedy_robust import improved_greedy
@@ -57,10 +60,7 @@ def test_correctness():
     ok = True
     for seed in [1, 2, 3]:
         for a in [0.0, 0.5, 1.0]:
-            inst = generate_instance(f"tiny{seed}", n=15, m=20, zipf_s=0.9,
-                                     avg_skills=6, task_size=8,
-                                     task_mode="medium", seed=seed)
-            apply_alpha(inst, a)
+            inst = build_real_instance(n=15, alpha=a, seed=seed, task_size=8)
             inst.max_size = 5
 
             bf = brute_force(inst)
@@ -104,11 +104,7 @@ def test_approx():
             k = 3
 
             for seed in [1, 2, 3]:
-                inst = generate_instance(f"ap{n}_{seed}", n=n, m=m,
-                                         zipf_s=1.0, avg_skills=12,
-                                         task_size=ts, task_mode="medium",
-                                         seed=seed)
-                apply_alpha(inst, a)
+                inst = build_real_instance(n=n, alpha=a, seed=seed, task_size=ts)
                 inst.max_size = h
 
                 bb = solve_branch_bound(inst, time_limit=120)

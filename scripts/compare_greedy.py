@@ -24,7 +24,7 @@ import sys
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, PROJECT_ROOT)
 
-from src.config import ALPHAS, build_instance
+from src.config import ALPHAS, build_real
 from src.greedy import greedy_team
 from src.greedy_robust import improved_greedy
 
@@ -33,7 +33,7 @@ N = 1000
 
 
 def main():
-    probe = build_instance(N, 0.5)
+    probe = build_real(N, 0.5)
     print(f"N = {N}（候选人 {probe.n}，技能池 {probe.m}，"
           f"任务技能 {len(probe.task)}，人数预算 {probe.max_size}）")
     print(f"种子 {SEEDS}")
@@ -51,7 +51,7 @@ def main():
         k = len(SEEDS)
 
         for seed in SEEDS:
-            inst = build_instance(N, a, seed)
+            inst = build_real(N, a, seed)
 
             base = greedy_team(inst)
             pf = improved_greedy(inst, base=base, use_swap=False)
