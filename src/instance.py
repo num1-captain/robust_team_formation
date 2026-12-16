@@ -127,8 +127,8 @@ class TeamSol:
         self.coverage = coverage        # 各技能覆盖人数
         self.elapsed = elapsed
         self.steps = steps
-        # 是否已证明最优。只有分支限界在未超时的情况下才能置 True，
-        # 启发式算法一律 False——报告里绝不能把启发式结果说成最优。
+        # 是否已证明最优。项目里全是启发式算法，一律为 False——
+        # 报告里绝不能把启发式结果说成最优。
         self.proved = proved
 
     def __repr__(self) -> str:
