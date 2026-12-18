@@ -36,7 +36,8 @@ def load(path):
         raise SystemExit(f"缺少文件：{path}")
 
     out = {}
-    with open(path, newline="", encoding="utf-8") as f:
+    # utf-8-sig：Excel 另存或带 BOM 写出的 CSV 也能正确读出首列（否则列名变成 \ufeffN）
+    with open(path, newline="", encoding="utf-8-sig") as f:
         reader = csv.DictReader(f)
         missing = [c for c in FIELDS if c not in reader.fieldnames]
         if missing:

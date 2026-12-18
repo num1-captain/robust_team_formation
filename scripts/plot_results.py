@@ -102,14 +102,16 @@ def fig1(data):
             ax.legend(fontsize=9, frameon=False)
 
     ax = axes[len(scales)]
-    for n in scales:
+    shades6 = ["#c8e6c9", "#a5d6a7", "#66bb6a", "#2e7d32", "#1b5e20"]
+    for t, n in enumerate(scales):
         ys = []
         for a in alphas:
             base = gain["improved_greedy"][(n, a)]
             top = gain["alns_improved"][(n, a)]
             ys.append((top - base) / base * 100 if base else 0.0)
-        ax.plot(alphas, ys, marker="o", markersize=3, linewidth=1.5, label=f"N={n}")
-    ax.axhline(0, color="#9e9e9e", linewidth=0.8)
+        ax.plot(alphas, ys, marker="o", markersize=3, linewidth=1.6,
+                color=shades6[t % len(shades6)], label=f"N={n}")
+    ax.axhline(0, color="#9e9e9e", linewidth=0.8, linestyle="--")
     ax.set_title("改进 ALNS 相对改进贪心的提升", fontsize=12)
     ax.set_xlabel("鲁棒系数 α")
     ax.set_ylabel("提升幅度 (%)")
@@ -296,8 +298,79 @@ def fig5():
     print("已画", out)
 
 
+def fig_alns_pair():
+    """只看本人负责的两个 ALNS：2×3 版式（5 个规模 + 提升幅度）。
+
+    只依赖 results/alns_real.csv，因此队友的结果未就绪时也能单独出图。
+    """
+    path = os.path.join(RES, "alns_real.csv")
+    if not os.path.exists(path):
+        print("跳过两 ALNS 对比图：没有", path)
+        return
+    rows = read_csv(path)
+    scales = sorted({int(r["N"]) for r in rows})
+    alphas = sorted({round(float(r["alpha"]), 3) for r in rows})
+
+    acc = defaultdict(list)
+    for r in rows:
+        acc[(int(r["N"]), round(float(r["alpha"]), 3), r["algo"])].append(
+            float(r["score"]))
+    mean = {k: sum(v) / len(v) for k, v in acc.items()}
+
+    fig, axes = plt.subplots(2, 3, figsize=(15, 8.4))
+    axes = axes.ravel()
+    base_c, imp_c = "#a5d6a7", "#1b5e20"
+
+    for i, n in enumerate(scales[:5]):
+        ax = axes[i]
+        yb = [mean[(n, a, "alns")] for a in alphas]
+        yi = [mean[(n, a, "alns_improved")] for a in alphas]
+        ax.plot(alphas, yb, linestyle="--", marker="o", markersize=4.5,
+                linewidth=1.8, color=base_c, label="基础 ALNS")
+        ax.plot(alphas, yi, linestyle="-", marker="D", markersize=4,
+                linewidth=2.2, color=imp_c, label="改进 ALNS")
+        ax.set_title(f"N = {n}", fontsize=12)
+        ax.set_xlabel("鲁棒系数 α")
+        ax.set_ylabel("满足技能数")
+        ax.set_xticks([0.1, 0.3, 0.5, 0.7, 0.9, 1.0])
+        ax.grid(alpha=0.3, linestyle=":")
+
+    # 第六格：改进版相对提升
+    ax = axes[5]
+    shades = ["#c8e6c9", "#a5d6a7", "#81c784", "#4caf50", "#1b5e20"]
+    for t, n in enumerate(scales[:5]):
+        gain = [(mean[(n, a, "alns_improved")] - mean[(n, a, "alns")])
+                / mean[(n, a, "alns")] * 100 for a in alphas]
+        ax.plot(alphas, gain, marker="o", markersize=3.5, linewidth=1.8,
+                color=shades[t % len(shades)], label=f"N={n}")
+    ax.axhline(0, color="#555555", linewidth=1, linestyle="--")
+    ax.set_title("改进版相对提升", fontsize=12, fontweight="bold")
+    ax.set_xlabel("鲁棒系数 α")
+    ax.set_ylabel("提升幅度（%）")
+    ax.set_xticks([0.1, 0.3, 0.5, 0.7, 0.9, 1.0])
+    ax.grid(alpha=0.3, linestyle=":")
+    ax.legend(frameon=False, fontsize=8, ncol=2)
+
+    handles = [plt.Line2D([], [], color=base_c, linestyle="--", marker="o",
+                          markersize=5, linewidth=1.8, label="基础 ALNS"),
+               plt.Line2D([], [], color=imp_c, linestyle="-", marker="D",
+                          markersize=5, linewidth=2.2, label="改进 ALNS")]
+    fig.legend(handles=handles, loc="lower center", ncol=2, frameon=False,
+               fontsize=11, bbox_to_anchor=(0.5, 0.005))
+    fig.suptitle("真实 DBLP 数据：两个 ALNS 在各规模下的覆盖对比（预算约束模型，5 种子平均）",
+                 fontsize=14, fontweight="bold")
+    fig.tight_layout(rect=(0, 0.045, 1, 0.965))
+    out = os.path.join(FIG, "fig1_alns_pair.png")
+    fig.savefig(out, dpi=150)
+    plt.close(fig)
+    print("已画", out)
+
+
 def main():
     os.makedirs(FIG, exist_ok=True)
+
+    # 本人负责的两个 ALNS：只依赖 alns_real.csv
+    fig_alns_pair()
 
     # fig1~fig4 需要四算法合并表；贪心侧结果未就绪时只出 fig5，不中断
     if os.path.exists(os.path.join(RES, "compare_all.csv")):
