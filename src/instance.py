@@ -10,14 +10,26 @@
 - 候选人池 X = {1, …, N}，每人具备技能集合 S_i ⊆ K、雇佣成本 c_i；
 - 任务技能集合 T ⊆ K，权重 w_k；
 - 鲁棒要求 req(k) ∈ {1, 2}：技能 k 至少需要几位成员覆盖；
-- 团队人数预算 h。
+- 团队人数上限 h、总成本预算 B。
 
-求 X' ⊆ X，|X'| ≤ h，使得
+求 X' ⊆ X，|X'| ≤ h 且 Σ_{i∈X'} c_i ≤ B，使得
 
     max  Σ_{k ∈ T} w_k · [ 覆盖人数(k) ≥ req(k) ]
 
-即：**在人数预算内，尽可能多地满足技能需求**。
+即：**在人数与成本预算内，尽可能多地满足技能需求**。
 满足数量相同时，总成本更低者优先。
+
+为什么要同时有两条约束（成本预算不是可有可无的）
+------------------------------------------------
+只有人数上限 h 时，成本根本不进入目标函数，只当同分时的次级指标。
+实测这个漏洞很大：把补人规则从“单位成本效率”换成“只看得分增量”，
+N=3000、α=0.5 的得分从 32 直接抬到 53，成本从 8593 涨到 38733——
+也就是说，**谁不理会成本谁就赢**，而“最小成本”“预算受限”这些说法全落空，
+四个算法也失去可比性（改进贪心那点优势不过是多花了 2 倍的钱）。
+
+加上 Σ c_i ≤ B 之后，成本真正进入约束：想多覆盖就得在预算内腾挪，
+“每块钱买多少覆盖”才有意义，算法之间的差异也才是算法差异而不是花钱差异。
+预算取 B = 0.5 · h · 候选人平均成本，恰好卡在“效率贪心刚好用得起”的位置。
 
 为什么是这个模型
 ----------------
@@ -70,6 +82,8 @@ class TeamInstance:
         每个任务技能的权重（默认 1.0）。
     max_size : int or None
         团队人数预算 h。None 表示不限制。
+    budget : float or None
+        团队成本预算 B：总成本 Σ_{i∈X'} c_i ≤ B。None 表示不限制。
     """
 
     name: str
@@ -82,6 +96,7 @@ class TeamInstance:
     req: Dict[int, int] = field(default_factory=dict)
     weight: Dict[int, float] = field(default_factory=dict)
     max_size: Optional[int] = None
+    budget: Optional[float] = None
 
     # ---------- 便捷属性 ----------
     @property
@@ -113,10 +128,10 @@ class TeamSol:
     """团队求解结果。"""
 
     __slots__ = ("team", "score", "covered", "cost", "size", "feasible",
-                 "shortage", "coverage", "elapsed", "steps", "proved")
+                 "shortage", "coverage", "elapsed", "steps", "proved", "over")
 
     def __init__(self, team, score, covered, cost, feasible, shortage,
-                 coverage, elapsed, steps=0, proved=True):
+                 coverage, elapsed, steps=0, proved=True, over=False):
         self.team = team                # 成员编号
         self.score = score              # 满足技能的加权和（主目标）
         self.covered = covered          # 满足的技能个数
@@ -130,6 +145,8 @@ class TeamSol:
         # 是否已证明最优。项目里全是启发式算法，一律为 False——
         # 报告里绝不能把启发式结果说成最优。
         self.proved = proved
+        # 是否突破成本预算。正常算法不应产生 True，出现即说明代码有漏洞。
+        self.over = over
 
     def __repr__(self) -> str:
         return (f"TeamSol(覆盖={self.covered}/{self.covered + len(self.shortage)}, "
@@ -164,6 +181,7 @@ def evaluate(inst: TeamInstance, team: List[int], elapsed: float = 0.0,
     score = sum(inst.weight.get(k, 1.0) for k in inst.task
                 if cov[k] >= req[k])
     cost = sum(inst.cost[i] for i in team)
+    over = inst.budget is not None and cost > inst.budget + 1e-6
 
     return TeamSol(
         team=list(team),
@@ -176,6 +194,7 @@ def evaluate(inst: TeamInstance, team: List[int], elapsed: float = 0.0,
         elapsed=elapsed,
         steps=steps,
         proved=proved,
+        over=over,
     )
 
 

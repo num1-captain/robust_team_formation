@@ -55,6 +55,7 @@ DBLP_PATH = os.path.join(PROJECT_ROOT, "data", "DBLP_DataSet.txt")
 COST_BASE = 100.0
 COST_PER_SKILL = 80.0
 COST_NOISE = 30.0
+BUDGET_RATIO = 0.9      # 预算系数：B = 0.9 · h · 候选人平均成本
 
 
 def load_dblp(path: str = DBLP_PATH) -> Tuple[Dict[str, Set[str]], List[str]]:
@@ -190,6 +191,8 @@ def build_real_instance(n: int,
         chunk = cand[start:start + t_size]
     task = sorted(chunk)
 
+    max_size = max(6, n // 100)
+    c_bar = sum(cost) / n
     inst = TeamInstance(
         name=f"real_n{n}_a{alpha:g}_s{seed}",
         n=n,
@@ -200,7 +203,13 @@ def build_real_instance(n: int,
         task=task,
         req={k: 1 for k in task},
         weight={k: 1.0 for k in task},
-        max_size=max(6, n // 100),
+        max_size=max_size,
+        # 成本预算：B = BUDGET_RATIO · h · 候选人平均成本。
+        # 取 0.9 是标定的结果：效率贪心只能用掉 48%~74% 的预算，
+        # 剩下的钱正好留给"把便宜人换成贵但覆盖更多人"这类改动——
+        # 所有算法差异都产生在这段余钱上。取 0.5 时预算被卡死，
+        # 换人一律超支，四个算法给出同一个解，实验没有区分度。
+        budget=BUDGET_RATIO * max_size * c_bar,
     )
     apply_alpha(inst, alpha)
     return inst

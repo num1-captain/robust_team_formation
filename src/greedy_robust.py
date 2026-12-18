@@ -92,6 +92,10 @@ def _swap(inst: TeamInstance, team: List[int],
                 # 注意不能加“只换更便宜的人”这个限制：人数预算固定为 h，
                 # 换人不会让人数变多，成本只是同分时的次级指标。
                 # 一个更贵但能多满足技能的人，该换就得换。
+                # 但总成本不能突破预算 B——这是硬约束，超了这一步就是不可行解。
+                new_cost = base_cost - inst.cost[i] + inst.cost[j]
+                if inst.budget is not None and new_cost > inst.budget + 1e-6:
+                    continue
                 new_cov = dict(cov)
                 for k in inst.skills[i]:
                     if k in new_cov:

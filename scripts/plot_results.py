@@ -8,25 +8,23 @@
 
 数据来源
 --------
-results/real_sweep.csv   主实验：5 规模 × 10 档 α × 5 种子 × 2 算法
-results/ablation.csv     消融实验（可选，不存在时跳过对应图）
+results/compare_all.csv   四算法并排结果（scripts/merge_compare.py 生成）
+results/ablation.csv      消融实验（可选，不存在时跳过对应图）
 
-输出
-----
-figures/
-├── fig1_alpha_curves.png   各规模下覆盖率随 α 的变化（核心对比图）
-├── fig2_gain_heatmap.png   改进版提升幅度热力图（N × α）
-├── fig3_gain_vs_scale.png  提升幅度随规模的变化（按 α 分组）
-├── fig4_iterations.png     同样时间内的迭代轮数（速度优势）
-└── fig5_ablation.png       消融：各改动的独立贡献
+输出（全部在 figures/，该目录不进 git）
+--------------------------------------
+fig1_coverage_alpha.png   覆盖率-α 曲线（5 个规模子图 + 提升幅度子图）
+fig2_gain_heatmap.png     改进 ALNS 相对改进贪心的提升（N×α 热力图）
+fig3_cost.png             各算法的成本投入
+fig4_time.png             两个 ALNS 的耗时
+fig5_ablation.png         消融结果
 
-用法
-----
-    python scripts/plot_results.py
+配色统一绿色系：基线浅、越强越深。
 """
 
 import csv
 import os
+from collections import defaultdict
 
 import matplotlib
 matplotlib.use("Agg")
@@ -34,346 +32,245 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-REAL_CSV = os.path.join(PROJECT_ROOT, "results", "real_sweep.csv")
-ABL_CSV = os.path.join(PROJECT_ROOT, "results", "ablation.csv")
-RESTART_CSV = os.path.join(PROJECT_ROOT, "results", "restart_check.csv")
-FIG_DIR = os.path.join(PROJECT_ROOT, "figures")
+RES = os.path.join(PROJECT_ROOT, "results")
+FIG = os.path.join(PROJECT_ROOT, "figures")
 
-# ---------------------------------------------------------------- 视觉规范
-# 绿色系配色：基础版用浅绿（弱化），改进版用深绿（强调）。
-# 全篇统一，避免每张图换一套颜色导致报告视觉不连贯。
-C_BASE = "#9DBFB0"      # 灰绿：基础 ALNS（弱化，虚线）
-C_IMPR = "#14503A"      # 深墨绿：改进 ALNS（强调，实线）
-C_ACCENT = "#D98324"    # 橙：用于标注提升幅度
-C_GRID = "#DCE6E0"
-C_TEXT = "#2B3A33"
+plt.rcParams["font.sans-serif"] = ["Microsoft YaHei", "SimHei", "DejaVu Sans"]
+plt.rcParams["axes.unicode_minus"] = False
 
-LABEL = {"alns": "基础 ALNS", "alns_improved": "改进 ALNS"}
-
-plt.rcParams.update({
-    "font.sans-serif": ["Microsoft YaHei", "SimHei"],
-    "axes.unicode_minus": False,
-    "figure.dpi": 120,
-    "savefig.dpi": 300,
-    "savefig.bbox": "tight",
-    "axes.edgecolor": "#9FB3A8",
-    "axes.labelcolor": C_TEXT,
-    "text.color": C_TEXT,
-    "xtick.color": C_TEXT,
-    "ytick.color": C_TEXT,
-    "axes.titlesize": 12,
-    "axes.labelsize": 11,
-    "xtick.labelsize": 9,
-    "ytick.labelsize": 9,
-    "legend.fontsize": 9,
-})
+ALGOS = ["greedy", "improved_greedy", "alns", "alns_improved"]
+LABEL = {
+    "greedy": "基础贪心",
+    "improved_greedy": "改进贪心",
+    "alns": "基础 ALNS",
+    "alns_improved": "改进 ALNS",
+}
+COLOR = {
+    "greedy": "#a5d6a7",
+    "improved_greedy": "#66bb6a",
+    "alns": "#2e7d32",
+    "alns_improved": "#1b5e20",
+}
+STYLE = {
+    "greedy": dict(linestyle=":", marker="o", markersize=4, linewidth=1.6),
+    "improved_greedy": dict(linestyle="--", marker="s", markersize=4, linewidth=1.6),
+    "alns": dict(linestyle="-.", marker="^", markersize=4, linewidth=1.6),
+    "alns_improved": dict(linestyle="-", marker="D", markersize=4, linewidth=2.2),
+}
 
 
-def _clean(ax, grid_axis="y"):
-    """统一去掉上右边框、加淡网格。"""
-    for side in ("top", "right"):
-        ax.spines[side].set_visible(False)
-    ax.grid(True, axis=grid_axis, color=C_GRID, lw=0.8, zorder=0)
-    ax.set_axisbelow(True)
+def read_csv(path):
+    with open(path, newline="", encoding="utf-8-sig") as f:
+        return list(csv.DictReader(f))
 
 
-def load_real():
-    """读主实验 CSV，按 (N, α, algo) 求多种子平均。"""
-    with open(REAL_CSV, encoding="utf-8-sig") as f:
-        rows = list(csv.DictReader(f))
-    if not rows:
-        raise RuntimeError(f"{REAL_CSV} 是空的")
-
-    agg = {}
-    for r in rows:
-        key = (int(r["N"]), round(float(r["alpha"]), 2), r["algo"])
-        agg.setdefault(key, []).append(r)
-
+def load_compare():
+    path = os.path.join(RES, "compare_all.csv")
+    if not os.path.exists(path):
+        raise SystemExit(f"缺少 {path}，先运行 scripts/merge_compare.py")
     data = {}
-    for (n, a, algo), rs in agg.items():
-        k = len(rs)
-        data[(n, a, algo)] = dict(
-            covered=sum(int(x["covered"]) for x in rs) / k,
-            iters=sum(int(x["iters"]) for x in rs) / k,
-            task=int(rs[0]["task"]),
-        )
+    for r in read_csv(path):
+        data[(int(r["N"]), round(float(r["alpha"]), 3), int(r["seed"]))] = r
+    return data
+
+
+def avg_by(data, field):
+    acc = defaultdict(list)
+    for (_n, _a, _s), r in data.items():
+        acc[(int(r["N"]), round(float(r["alpha"]), 3))].append(float(r[field]))
+    return {k: sum(v) / len(v) for k, v in acc.items()}
+
+
+def fig1(data):
     scales = sorted({k[0] for k in data})
     alphas = sorted({k[1] for k in data})
-    return data, scales, alphas
+    gain = {algo: avg_by(data, f"{algo}_score") for algo in ALGOS}
 
-
-# ---------------------------------------------------------------- 图 1
-def fig1_alpha_curves(data, scales, alphas):
-    """5 个规模各一个子图：覆盖率随 α 的变化。第 6 格放提升幅度。"""
-    fig, axes = plt.subplots(2, 3, figsize=(13.5, 7.6))
+    fig, axes = plt.subplots(2, 3, figsize=(15, 8))
     axes = axes.ravel()
 
-    for i, n in enumerate(scales):
-        ax = axes[i]
-        for algo, color, ls, lw in (("alns", C_BASE, "--", 1.8),
-                                    ("alns_improved", C_IMPR, "-", 2.2)):
-            ys = [data[(n, a, algo)]["covered"] for a in alphas]
-            ax.plot(alphas, ys, color=color, lw=lw, ls=ls, marker="o",
-                    ms=4.0 if algo == "alns_improved" else 3.4,
-                    label=LABEL[algo], zorder=3,
-                    markeredgecolor="white", markeredgewidth=0.6)
-        ax.set_title(f"N = {n}", pad=8, fontweight="bold")
+    for idx, n in enumerate(scales):
+        ax = axes[idx]
+        for algo in ALGOS:
+            ys = [gain[algo][(n, a)] for a in alphas]
+            ax.plot(alphas, ys, color=COLOR[algo], label=LABEL[algo], **STYLE[algo])
+        ax.set_title(f"N = {n}", fontsize=12)
         ax.set_xlabel("鲁棒系数 α")
-        ax.set_ylabel("满足技能数")
-        ax.set_xticks([0.1, 0.3, 0.5, 0.7, 0.9, 1.0])
-        _clean(ax)
+        ax.set_ylabel("满足技能数（加权）")
+        ax.grid(alpha=0.3, linestyle=":")
+        if idx == 0:
+            ax.legend(fontsize=9, frameon=False)
 
-    # 第 6 格：提升幅度
-    ax = axes[5]
-    ramp = ["#CBE0D6", "#9DBFB0", "#4E8E72", "#1F6E4E", C_IMPR]
-    for n, color in zip(scales, ramp):
-        gains = []
+    ax = axes[len(scales)]
+    for n in scales:
+        ys = []
         for a in alphas:
-            b = data[(n, a, "alns")]["covered"]
-            m = data[(n, a, "alns_improved")]["covered"]
-            gains.append((m - b) / b * 100 if b else 0)
-        ax.plot(alphas, gains, "o-", color=color, lw=1.9, ms=3.4,
-                label=f"N={n}", markeredgecolor="white", markeredgewidth=0.5)
-    ax.axhline(0, color="#9FB3A8", lw=0.9, ls="--", zorder=1)
-    ax.set_title("改进版相对提升", pad=8, fontweight="bold")
+            base = gain["improved_greedy"][(n, a)]
+            top = gain["alns_improved"][(n, a)]
+            ys.append((top - base) / base * 100 if base else 0.0)
+        ax.plot(alphas, ys, marker="o", markersize=3, linewidth=1.5, label=f"N={n}")
+    ax.axhline(0, color="#9e9e9e", linewidth=0.8)
+    ax.set_title("改进 ALNS 相对改进贪心的提升", fontsize=12)
     ax.set_xlabel("鲁棒系数 α")
     ax.set_ylabel("提升幅度 (%)")
-    ax.set_xticks([0.1, 0.3, 0.5, 0.7, 0.9, 1.0])
-    ax.legend(ncol=2, frameon=False, loc="upper left", fontsize=8)
-    _clean(ax)
+    ax.grid(alpha=0.3, linestyle=":")
+    ax.legend(fontsize=8, frameon=False)
 
-    handles, labels = axes[0].get_legend_handles_labels()
-    fig.legend(handles, labels, loc="lower center", ncol=2, frameon=False,
-               bbox_to_anchor=(0.5, 0.005), fontsize=10.5)
-    fig.suptitle("真实 DBLP 数据：两算法在各规模下的覆盖率对比",
-                 fontsize=14, fontweight="bold", y=0.995)
-    fig.tight_layout(rect=[0, 0.045, 1, 0.965])
-    out = os.path.join(FIG_DIR, "fig1_alpha_curves.png")
-    fig.savefig(out)
+    for j in range(len(scales) + 1, len(axes)):
+        axes[j].axis("off")
+
+    fig.suptitle("四算法在不同规模与鲁棒要求下的表现（5 种子平均）",
+                 fontsize=14, y=0.98)
+    fig.tight_layout(rect=[0, 0, 1, 0.96])
+    out = os.path.join(FIG, "fig1_coverage_alpha.png")
+    fig.savefig(out, dpi=150)
     plt.close(fig)
-    print(f"  [ok] {os.path.relpath(out, PROJECT_ROOT)}")
+    print("已画", out)
 
 
-# ---------------------------------------------------------------- 图 2
-def fig2_gain_heatmap(data, scales, alphas):
-    """提升幅度热力图：行=N，列=α。一眼看出哪里提升大。"""
+def fig2(data):
+    scales = sorted({k[0] for k in data})
+    alphas = sorted({k[1] for k in data})
+    score = {algo: avg_by(data, f"{algo}_score") for algo in ALGOS}
     mat = np.zeros((len(scales), len(alphas)))
     for i, n in enumerate(scales):
         for j, a in enumerate(alphas):
-            b = data[(n, a, "alns")]["covered"]
-            m = data[(n, a, "alns_improved")]["covered"]
-            mat[i, j] = (m - b) / b * 100 if b else 0
+            base = score["improved_greedy"][(n, a)]
+            top = score["alns_improved"][(n, a)]
+            mat[i, j] = (top - base) / base * 100 if base else 0.0
 
-    fig, ax = plt.subplots(figsize=(10.5, 4.6))
-    im = ax.imshow(mat, cmap="Greens", aspect="auto", vmin=0, vmax=max(mat.max(), 1))
-
-    for i in range(len(scales)):
-        for j in range(len(alphas)):
-            v = mat[i, j]
-            ax.text(j, i, f"{v:.1f}", ha="center", va="center", fontsize=8.5,
-                    color="white" if v > mat.max() * 0.55 else C_TEXT,
-                    fontweight="bold" if v >= 5 else "normal")
-
+    fig, ax = plt.subplots(figsize=(10, 5))
+    im = ax.imshow(mat, cmap="Greens", aspect="auto", vmin=0)
     ax.set_xticks(range(len(alphas)))
     ax.set_xticklabels([f"{a:.1f}" for a in alphas])
     ax.set_yticks(range(len(scales)))
-    ax.set_yticklabels([f"N={n}" for n in scales])
+    ax.set_yticklabels([str(n) for n in scales])
     ax.set_xlabel("鲁棒系数 α")
-    ax.set_ylabel("规模 N")
-    ax.set_title("改进版相对基础版的提升幅度 (%)", pad=12, fontweight="bold")
-    for s in ax.spines.values():
-        s.set_visible(False)
-    ax.set_xticks(np.arange(-0.5, len(alphas), 1), minor=True)
-    ax.set_yticks(np.arange(-0.5, len(scales), 1), minor=True)
-    ax.grid(which="minor", color="white", lw=1.6)
-    ax.tick_params(which="minor", length=0)
+    ax.set_ylabel("候选人数 N")
 
-    cb = fig.colorbar(im, ax=ax, pad=0.015, fraction=0.03)
-    cb.set_label("提升幅度 (%)", fontsize=9)
-    cb.outline.set_visible(False)
+    for i in range(len(scales)):
+        for j in range(len(alphas)):
+            ax.text(j, i, f"{mat[i, j]:.1f}", ha="center", va="center",
+                    fontsize=9,
+                    color="white" if mat[i, j] > mat.max() * 0.6 else "#1b5e20")
+
+    fig.colorbar(im, ax=ax, label="提升幅度 (%)")
+    ax.set_title("改进 ALNS 相对改进贪心的提升（5 种子平均）", fontsize=13)
     fig.tight_layout()
-    out = os.path.join(FIG_DIR, "fig2_gain_heatmap.png")
-    fig.savefig(out)
+    out = os.path.join(FIG, "fig2_gain_heatmap.png")
+    fig.savefig(out, dpi=150)
     plt.close(fig)
-    print(f"  [ok] {os.path.relpath(out, PROJECT_ROOT)}")
+    print("已画", out)
 
 
-# ---------------------------------------------------------------- 图 3
-def fig3_gain_vs_scale(data, scales, alphas):
-    """提升幅度随规模的变化，按代表性 α 分组。体现规模效应。"""
-    pick = [a for a in (0.1, 0.5, 0.9, 1.0) if a in alphas]
-    colors = ["#C9E4D4", "#6FB694", "#2A7A5A", C_IMPR]
-
-    fig, ax = plt.subplots(figsize=(8.6, 5.0))
-    for a, c in zip(pick, colors):
-        gains = []
-        for n in scales:
-            b = data[(n, a, "alns")]["covered"]
-            m = data[(n, a, "alns_improved")]["covered"]
-            gains.append((m - b) / b * 100 if b else 0)
-        ax.plot(scales, gains, "o-", color=c, lw=2.1, ms=6,
-                label=f"α = {a:.1f}", markeredgecolor="white", markeredgewidth=1.0,
-                zorder=3)
-
-    ax.axhline(0, color="#9FB3A8", lw=0.9, ls="--", zorder=1)
-    ax.set_xlabel("候选人数 N")
-    ax.set_ylabel("改进版提升幅度 (%)")
-    ax.set_title("提升幅度随规模与鲁棒强度的变化", pad=12, fontweight="bold")
-    ax.set_xticks(scales)
-    ax.legend(frameon=False, loc="upper left")
-    _clean(ax)
-    fig.tight_layout()
-    out = os.path.join(FIG_DIR, "fig3_gain_vs_scale.png")
-    fig.savefig(out)
-    plt.close(fig)
-    print(f"  [ok] {os.path.relpath(out, PROJECT_ROOT)}")
-
-
-# ---------------------------------------------------------------- 图 4
-def fig4_iterations(data, scales, alphas):
-    """同样时间内的迭代轮数：双柱 + 倍数标注。
-
-    轮数跨度很大（N=1000 时两万轮、N=5000 时八千轮、基础版只有八百轮），
-    线性轴会把小值压成一条线，因此用对数轴。
-    """
-    base = [np.mean([data[(n, a, "alns")]["iters"] for a in alphas]) for n in scales]
-    impr = [np.mean([data[(n, a, "alns_improved")]["iters"] for a in alphas]) for n in scales]
-
-    fig, ax = plt.subplots(figsize=(8.8, 5.2))
+def fig3(data):
+    """成本投入：α=0.5 各规模下的平均总成本。"""
+    scales = sorted({k[0] for k in data})
+    fig, ax = plt.subplots(figsize=(10, 5))
+    width = 0.2
     x = np.arange(len(scales))
-    w = 0.36
-    ax.bar(x - w / 2, base, w, color=C_BASE, label="基础 ALNS", zorder=3, bottom=1)
-    ax.bar(x + w / 2, impr, w, color=C_IMPR, label="改进 ALNS", zorder=3, bottom=1)
 
-    for xi, b, m in zip(x, base, impr):
-        ax.text(xi - w / 2, b * 1.12, f"{b:.0f}", ha="center", va="bottom",
-                fontsize=8.2, color=C_TEXT)
-        ax.text(xi + w / 2, m * 1.12, f"{m:.0f}", ha="center", va="bottom",
-                fontsize=8.2, color=C_TEXT)
-        ax.text(xi, max(b, m) * 3.2, f"{m / b:.1f}×", ha="center", va="bottom",
-                fontsize=11, fontweight="bold", color=C_ACCENT)
+    for t, algo in enumerate(ALGOS):
+        vals = []
+        for n in scales:
+            sel = [float(r[f"{algo}_cost"]) for (nn, a, _s), r in data.items()
+                   if nn == n and abs(a - 0.5) < 1e-9]
+            vals.append(sum(sel) / len(sel))
+        ax.bar(x + (t - 1.5) * width, vals, width, label=LABEL[algo],
+               color=COLOR[algo], edgecolor="white", linewidth=0.8)
 
-    ax.set_yscale("log")
-    ax.set_ylim(300, max(impr) * 12)
     ax.set_xticks(x)
     ax.set_xticklabels([f"N={n}" for n in scales])
-    ax.set_ylabel("迭代轮数（对数刻度）")
-    ax.set_title("同等时间预算下可完成的迭代轮数", pad=12, fontweight="bold")
-    ax.legend(frameon=False, loc="upper right", ncol=2)
-    _clean(ax)
+    ax.set_ylabel("平均总成本")
+    ax.set_title("各算法的成本投入（α = 0.5，5 种子平均）", fontsize=13)
+    ax.legend(frameon=False)
+    ax.grid(axis="y", alpha=0.3, linestyle=":")
     fig.tight_layout()
-    out = os.path.join(FIG_DIR, "fig4_iterations.png")
-    fig.savefig(out)
+    out = os.path.join(FIG, "fig3_cost.png")
+    fig.savefig(out, dpi=150)
     plt.close(fig)
-    print(f"  [ok] {os.path.relpath(out, PROJECT_ROOT)}")
+    print("已画", out)
 
 
-# ---------------------------------------------------------------- 图 5
-def fig5_ablation():
-    """消融：左图各改动贡献，右图确认提升的真正来源。
+def fig4(data):
+    """耗时：两个 ALNS 在各自时间预算下的实际运行时间。"""
+    scales = sorted({k[0] for k in data})
+    fig, ax = plt.subplots(figsize=(9, 5))
+    width = 0.35
+    x = np.arange(len(scales))
 
-    左图回答「四处改动各自值多少分」，右图回答「分数是从哪来的」。
-    右图是关键：裁剪 + 永不重启就已经拿到全部提升，说明收益来自
-    「同等时间下收敛得更深」，而不是新算子或重启策略。
-    """
-    has_abl = os.path.exists(ABL_CSV)
-    has_rst = os.path.exists(RESTART_CSV)
-    if not (has_abl or has_rst):
-        print("  [skip] 没有消融数据，跳过")
+    for t, algo in enumerate(["alns", "alns_improved"]):
+        vals = []
+        for n in scales:
+            sel = [float(r[f"{algo}_elapsed"]) for (nn, _a, _s), r in data.items()
+                   if nn == n]
+            vals.append(sum(sel) / len(sel))
+        ax.bar(x + (t - 0.5) * width, vals, width, label=LABEL[algo],
+               color=COLOR[algo], edgecolor="white", linewidth=0.8)
+
+    ax.set_xticks(x)
+    ax.set_xticklabels([f"N={n}" for n in scales])
+    ax.set_ylabel("平均运行时间 (秒)")
+    ax.set_title("两个 ALNS 的运行时耗（全部 α、5 种子平均）", fontsize=13)
+    ax.legend(frameon=False)
+    ax.grid(axis="y", alpha=0.3, linestyle=":")
+    fig.tight_layout()
+    out = os.path.join(FIG, "fig4_time.png")
+    fig.savefig(out, dpi=150)
+    plt.close(fig)
+    print("已画", out)
+
+
+def fig5():
+    path = os.path.join(RES, "ablation.csv")
+    if not os.path.exists(path):
+        print("跳过消融图：没有", path)
         return
+    rows = read_csv(path)
+    alphas = sorted({round(float(r["alpha"]), 3) for r in rows})
+    variants = []
+    for r in rows:
+        if r["variant"] not in variants:
+            variants.append(r["variant"])
 
-    n_panels = int(has_abl) + int(has_rst)
-    fig, axes = plt.subplots(1, n_panels, figsize=(6.2 * n_panels, 5.2))
-    if n_panels == 1:
-        axes = [axes]
+    fig, ax = plt.subplots(figsize=(10, 5))
+    width = 0.8 / len(alphas)
+    x = np.arange(len(variants))
+    shades = ["#66bb6a", "#1b5e20", "#a5d6a7", "#2e7d32"]
 
-    k = 0
-    # ---- 左：各改动贡献
-    if has_abl:
-        ax = axes[k]; k += 1
-        with open(ABL_CSV, encoding="utf-8-sig") as f:
-            rows = list(csv.DictReader(f))
-        agg = {}
-        for r in rows:
-            agg.setdefault((r["variant"], round(float(r["alpha"]), 2)), []).append(int(r["covered"]))
-        mean = {key: sum(v) / len(v) for key, v in agg.items()}
+    for t, a in enumerate(alphas):
+        vals = []
+        for v in variants:
+            sel = [float(r["score"]) for r in rows
+                   if r["variant"] == v and abs(float(r["alpha"]) - a) < 1e-9]
+            vals.append(sum(sel) / len(sel))
+        ax.bar(x + (t - (len(alphas) - 1) / 2) * width, vals, width,
+               label=f"α = {a}", color=shades[t % len(shades)],
+               edgecolor="white", linewidth=0.8)
 
-        order = ["base", "clip_only", "-multistart", "-polish", "-newops", "full"]
-        names = {"base": "基础ALNS", "clip_only": "仅裁剪", "-multistart": "去多起点",
-                 "-polish": "去精修", "-newops": "去新算子", "full": "完整改进版"}
-        order = [o for o in order if any((o, a) in mean for a in (0.5, 1.0))]
-        alphas_here = sorted({key[1] for key in mean})
-
-        x = np.arange(len(order))
-        w = 0.8 / max(len(alphas_here), 1)
-        palette = {0.5: "#A8D8BF", 1.0: C_IMPR}
-        for i, a in enumerate(alphas_here):
-            vals = [mean.get((o, a), 0) for o in order]
-            pos = x - 0.4 + w / 2 + i * w
-            ax.bar(pos, vals, w * 0.92, color=palette.get(a, "#6FB694"),
-                   label=f"α = {a:.1f}", zorder=3)
-            for p, v in zip(pos, vals):
-                ax.text(p, v * 1.005, f"{v:.1f}", ha="center", va="bottom",
-                        fontsize=7.6, color=C_TEXT)
-
-        ax.set_xticks(x)
-        ax.set_xticklabels([names.get(o, o) for o in order], fontsize=8.6, rotation=18)
-        ax.set_ylabel("满足技能数（5 种子平均）")
-        ax.set_title("(a) 各改动的独立贡献", pad=10, fontweight="bold")
-        ax.set_ylim(0, max(mean.values()) * 1.22)
-        ax.legend(frameon=False, loc="upper left", ncol=2, fontsize=8.5)
-        _clean(ax)
-
-    # ---- 右：真正的来源
-    if has_rst:
-        ax = axes[k]
-        with open(RESTART_CSV, encoding="utf-8-sig") as f:
-            rows = list(csv.DictReader(f))
-        agg = {}
-        for r in rows:
-            agg.setdefault(r["variant"], []).append(int(r["covered"]))
-        mean = {key: sum(v) / len(v) for key, v in agg.items()}
-
-        order = ["base", "clip_no_restart", "clip_restart_reset"]
-        names = {"base": "基础ALNS\n(不裁剪)", "clip_no_restart": "裁剪\n+永不重启",
-                 "clip_restart_reset": "裁剪\n+重启并重置温度"}
-        colors = [C_BASE, C_IMPR, "#2A5F49"]
-        vals = [mean.get(o, 0) for o in order]
-
-        bars = ax.bar(range(len(order)), vals, 0.56, color=colors, zorder=3)
-        base_v = vals[0]
-        for i, (b, v) in enumerate(zip(bars, vals)):
-            ax.text(i, v * 1.005, f"{v:.1f}", ha="center", va="bottom",
-                    fontsize=10.5, fontweight="bold", color=C_TEXT)
-            if i > 0 and base_v:
-                ax.text(i, v * 0.5, f"{(v-base_v)/base_v*100:+.1f}%", ha="center",
-                        va="center", fontsize=10, color="white", fontweight="bold")
-
-        ax.set_xticks(range(len(order)))
-        ax.set_xticklabels([names[o] for o in order], fontsize=8.8)
-        ax.set_ylabel("满足技能数（5 种子平均）")
-        ax.set_title("(b) 提升来自裁剪，而非重启策略", pad=10, fontweight="bold")
-        ax.set_ylim(0, max(vals) * 1.16)
-        _clean(ax)
-
-    fig.suptitle("消融实验：N=3000，α=1.0", fontsize=13, fontweight="bold", y=0.99)
-    fig.tight_layout(rect=[0, 0, 1, 0.95])
-    out = os.path.join(FIG_DIR, "fig5_ablation.png")
-    fig.savefig(out)
+    ax.set_xticks(x)
+    ax.set_xticklabels(variants, fontsize=9)
+    ax.set_ylabel("满足技能数（加权）")
+    ax.set_title("消融实验：改进版各项改动的贡献（N=3000，5 种子平均）",
+                 fontsize=13)
+    ax.legend(frameon=False)
+    ax.grid(axis="y", alpha=0.3, linestyle=":")
+    fig.tight_layout()
+    out = os.path.join(FIG, "fig5_ablation.png")
+    fig.savefig(out, dpi=150)
     plt.close(fig)
-    print(f"  [ok] {os.path.relpath(out, PROJECT_ROOT)}")
+    print("已画", out)
 
 
 def main():
-    os.makedirs(FIG_DIR, exist_ok=True)
-    print("读取数据并绘图：")
-    data, scales, alphas = load_real()
-    fig1_alpha_curves(data, scales, alphas)
-    fig2_gain_heatmap(data, scales, alphas)
-    fig3_gain_vs_scale(data, scales, alphas)
-    fig4_iterations(data, scales, alphas)
-    fig5_ablation()
-    print(f"\n全部图已输出到 {FIG_DIR}")
+    os.makedirs(FIG, exist_ok=True)
+    data = load_compare()
+    print(f"读入 {len(data)} 组实例")
+    fig1(data)
+    fig2(data)
+    fig3(data)
+    fig4(data)
+    fig5()
 
 
 if __name__ == "__main__":

@@ -12,7 +12,7 @@
 
 核心改进：单轮修复太贵，迭代次数被锁死
 --------------------------------------
-基础版的修复算子 `greedy_from` 每次补人时都扫**全部 N 个候选人**
+基础版的修复算子（公共层 `fill`）每次补人时都扫**全部 N 个候选人**
 （`_pick` 里 `for i in range(inst.n)`），补满 h 个名额就是 O(N·h) 次评估。
 N=3000、h=30 时单轮 9 万次评估，25 秒只够跑 842 轮。
 
@@ -68,8 +68,8 @@ import time
 from typing import Dict, List, Optional, Set
 
 from .instance import (TeamInstance, TeamSol, evaluate, coverage_counts)
-from .greedy import greedy_from, PROGRESS_EPS
-from .greedy_robust import improved_greedy
+from .fill import PROGRESS_EPS, fill
+from .local_search import intensify as intensify_shared
 from .alns import (_destroy_random, _destroy_expensive, _destroy_critical)
 
 
@@ -100,6 +100,7 @@ def _repair_restricted(inst: TeamInstance, base: List[int], rng=None, topk: int 
     chosen = set(team)
     cov = coverage_counts(inst, team)
     req = {k: inst.req.get(k, 1) for k in inst.task}
+    spent = sum(inst.cost[i] for i in team)
 
     while len(team) < capacity:
         cand = _useful(inst, cov, req, chosen)
@@ -108,6 +109,8 @@ def _repair_restricted(inst: TeamInstance, base: List[int], rng=None, topk: int 
 
         best = []
         for i in cand:
+            if inst.budget is not None and spent + inst.cost[i] > inst.budget + 1e-6:
+                continue                        # 买不起，跳过
             g = 0.0
             p = 0
             for k in inst.skills[i]:
@@ -132,6 +135,7 @@ def _repair_restricted(inst: TeamInstance, base: List[int], rng=None, topk: int 
 
         team.append(i)
         chosen.add(i)
+        spent += inst.cost[i]
         for k in inst.skills[i]:
             if k in cov:
                 cov[k] += 1
@@ -198,86 +202,22 @@ def _destroy_low_marginal(inst: TeamInstance, team: List[int], q: int, rng) -> L
 # ---------------------------------------------------------------- 有界精修
 
 def _polish(inst: TeamInstance, team: List[int],
-            max_moves: int = 4, top_cand: int = 40) -> List[int]:
-    """有界 1-opt 精修：只动最差的人，候选只取效率前 K 名。
+            max_moves: int = 5, top_cand: int = None,
+            rounds: int = 2) -> List[int]:
+    """强化算子的薄封装，实现放在公共层 src/local_search.py。
 
-    必须设上界：完整 1-opt 每次要枚举全部替换组合，N=5000、h=50 时单轮上百万次
-    评估，会把 ALNS 的时间全部吃掉。
+    旧实现在这里自带一份，但它是**死算子**：候选按「增量得分/成本」排序、
+    只取前 40 名，等于把「贵但能补齐技能」的人全筛掉了。而这类人恰恰是
+    预算受限模型里唯一有用的换人对象（用钱换覆盖）。实测旧实现反复调用
+    200 轮，得分一格不动。
+
+    现在的强化 = 削冗 → 补齐 → 1-opt，反复 rounds 轮。必须是这三步的组合：
+    单靠 1-opt 只能「等钱换人」，换不动「得先腾预算才买得起」的人，
+    实测 N=5000、α=0.5 时比完整强化少 4 分。
+
+    top_cand 参数保留只为兼容旧的调用写法，已无作用。
     """
-    team = list(team)
-    if not team:
-        return team
-
-    cov = coverage_counts(inst, team)
-    req = {k: inst.req.get(k, 1) for k in inst.task}
-
-    def score_of(c: Dict[int, int]) -> float:
-        return sum(inst.weight.get(k, 1.0) for k in inst.task if c[k] >= req[k])
-
-    for _ in range(max_moves):
-        base_s = score_of(cov)
-        base_c = sum(inst.cost[i] for i in team)
-
-        ranked = []
-        for i in team:
-            loss = 0.0
-            for k in inst.skills[i]:
-                if k in cov and cov[k] - 1 < req[k]:
-                    loss += inst.weight.get(k, 1.0)
-            ranked.append((loss, -inst.cost[i], i))
-        ranked.sort()
-
-        moved = False
-        in_team = set(team)
-        for _, _, i in ranked[:2]:
-            cand: Set[int] = set()
-            for k in inst.skills[i]:
-                if k in inst.task:
-                    cand |= inst.holders[k]
-            cand -= in_team
-            if not cand:
-                continue
-
-            gain_of = {}
-            for j in cand:
-                g = 0.0
-                for k in inst.skills[j]:
-                    if k in cov and cov[k] < req[k] and cov[k] + 1 >= req[k]:
-                        g += inst.weight.get(k, 1.0)
-                gain_of[j] = g / max(inst.cost[j], 1e-9)
-            top = sorted(gain_of, key=lambda j: -gain_of[j])[:top_cand]
-
-            best_j, best_key = -1, (base_s, -base_c)
-            for j in top:
-                ns = base_s
-                for k in inst.skills[i]:
-                    if k in cov and cov[k] - 1 < req[k]:
-                        ns -= inst.weight.get(k, 1.0)
-                for k in inst.skills[j]:
-                    if k in cov and cov[k] < req[k] and cov[k] + 1 >= req[k]:
-                        ns += inst.weight.get(k, 1.0)
-                c = base_c - inst.cost[i] + inst.cost[j]
-                if (ns, -c) > best_key:
-                    best_key, best_j = (ns, -c), j
-
-            if best_j >= 0:
-                team.remove(i)
-                team.append(best_j)
-                in_team.discard(i)
-                in_team.add(best_j)
-                for k in inst.skills[i]:
-                    if k in cov:
-                        cov[k] -= 1
-                for k in inst.skills[best_j]:
-                    if k in cov:
-                        cov[k] += 1
-                moved = True
-                break
-
-        if not moved:
-            break
-
-    return team
+    return intensify_shared(inst, team, rounds=rounds, max_moves=max_moves)
 
 
 # ---------------------------------------------------------------- 主程序
@@ -295,7 +235,9 @@ def alns_improved(inst: TeamInstance,
                   use_polish: bool = True,
                   use_new_ops: bool = True,
                   use_multistart: bool = True,
-                  use_sa: bool = True) -> TeamSol:
+                  use_sa: bool = True,
+                  use_init_intensify: bool = True,
+                  use_clip: bool = True) -> TeamSol:
     """改进版 ALNS（ALNS-II）。
 
     Parameters
@@ -307,17 +249,32 @@ def alns_improved(inst: TeamInstance,
         不建议调大：本问题得分是「满足了几个技能」的小整数，得分 8 时允许
         1 分的偏差就相当于允许劣化 12%，实测会把解带崩。
     use_polish : bool
-        是否启用精修（消融时关掉）。
+        是否启用强化算子（削冗→补齐→1-opt；消融时关掉）。
     use_new_ops : bool
         是否启用两个新增破坏算子（消融时关掉）。
     use_multistart : bool
         重启时是否换一个新起点，而不是回到历史最优（消融时关掉）。
+    use_init_intensify : bool
+        起点是否先用强化算子推到位（消融时关掉，用来单独量化这一项的贡献）。
+    use_clip : bool
+        修复时是否把候选集裁剪到「未达标技能的持有者」（消融时关掉，
+        改用与基础版相同的全量扫描，用来量化裁剪在同等时间预算下的贡献）。
     """
     t0 = time.time()
     rng = random.Random(seed)
 
     if init is None:
-        init = improved_greedy(inst)
+        init = fill(inst)
+
+    # 起点先用强化算子推到位（削冗→补齐→1-opt）。实测这一步只要 0.07 秒
+    # （N=5000），但直接决定了搜索在不在一个有希望的区域里：
+    # 从原始构造解起步时，N=5000、α=0.5 搜索结束只有 70 分，
+    # 而从强化后的解起步能到 74 以上。
+    # 对传入的 init 同样生效——这样"同一个初始解"的公平性不被破坏，
+    # 消融时用 use_init_intensify=False 单独关掉，量化它的贡献。
+    if use_polish and use_init_intensify:
+        init = evaluate(inst, intensify_shared(inst, init.team,
+                                               rounds=4, max_moves=40))
 
     cur = list(init.team)
     cur_sol = evaluate(inst, cur)
@@ -374,10 +331,17 @@ def alns_improved(inst: TeamInstance,
 
         partial = destroy_ops[di][1](inst, cur, q, rng)
         removed = set(cur) - set(partial)
-        sol = _repair_restricted(inst, partial, rng,
-                                 topk=repair_topk[ri], banned=removed)
+        if use_clip:
+            sol = _repair_restricted(inst, partial, rng,
+                                     topk=repair_topk[ri], banned=removed)
+        else:
+            # 与基础版相同的全量扫描修复，用于量化裁剪的贡献
+            sol = fill(inst, partial, rng, topk=repair_topk[ri], banned=removed)
 
-        if use_polish:
+        # ---- 精修只在两种时机触发，否则会把时间全吃掉：
+        #      1) 这个解已经超过历史最优——值得花力气把它推到位；
+        #      2) 每 200 轮做一次周期性精修，防止长时间在局部最优附近打转。
+        if use_polish and (better(sol, best_sol) or iters % 200 == 0):
             cand_sol = evaluate(inst, _polish(inst, sol.team))
             if better(cand_sol, sol):
                 sol = cand_sol
@@ -453,8 +417,7 @@ def alns_improved(inst: TeamInstance,
     # 小规模候选集不大，可以把替换组合扫得比较彻底；大规模仍然要设上限。
     if use_polish:
         moves = 30 if inst.n <= 5000 else 12
-        top = 500 if inst.n <= 3000 else 120
-        final = evaluate(inst, _polish(inst, best_team, max_moves=moves, top_cand=top))
+        final = evaluate(inst, _polish(inst, best_team, max_moves=moves, rounds=4))
         if better(final, best_sol):
             best_sol = final
 

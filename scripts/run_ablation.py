@@ -13,13 +13,15 @@
 ----
 - `base`        基础 ALNS（src/alns.py），作为对照基线
 - `full`        改进版全部开启
+- `-init`       起点不做强化（其余全开）
+- `-polish`     关掉轮内强化与收尾强化
+- `-clip`       关掉候选集裁剪（修复退回全量扫描）
 - `-newops`     关掉两个新增破坏算子（overlap / low_marginal）
-- `-polish`     关掉修复后精修与收尾精修
 - `-multistart` 关掉多起点（重启时只回到历史最优，仍重置温度）
-- `clip_only`   只保留候选集裁剪，其余全关
+- `clip_only`   只保留候选集裁剪与温度重置，其余改进全关
 
-`clip_only` 与 `base` 的差异只在「裁剪 + 重启时重置温度」，而前面已有独立对照
-证明裁剪本身不改变解，因此这一栏与 base 的差别可以直接归因到温度重置。
+所有变体共用同一个初始解（公共层 `fill` 的构造解），
+所以彼此的差别只来自算法本身，不来自起点好坏。
 
 配置
 ----
@@ -42,7 +44,7 @@ PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, PROJECT_ROOT)
 
 from src.config import build_real
-from src.greedy_robust import improved_greedy
+from src.fill import fill
 from src.alns import alns_team
 from src.alns_improved import alns_improved
 
@@ -57,17 +59,20 @@ ALG_SEED = 7
 VARIANTS = [
     ("base", None),
     ("full", {}),
-    ("-newops", dict(use_new_ops=False)),
+    ("-init", dict(use_init_intensify=False)),
     ("-polish", dict(use_polish=False)),
+    ("-clip", dict(use_clip=False)),
+    ("-newops", dict(use_new_ops=False)),
     ("-multistart", dict(use_multistart=False)),
-    ("clip_only", dict(use_new_ops=False, use_polish=False, use_multistart=False)),
+    ("clip_only", dict(use_init_intensify=False, use_polish=False,
+                       use_new_ops=False, use_multistart=False)),
 ]
 
 
 def run_one(job):
     alpha, seed = job
     inst = build_real(N, alpha, seed)
-    init = improved_greedy(inst)
+    init = fill(inst)          # 所有变体共用同一个构造解
 
     rows = []
     for name, kw in VARIANTS:

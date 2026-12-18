@@ -24,7 +24,7 @@ N   = 1000 / 2000 / 3000 / 4000 / 5000   （真实数据只有 5641 人，取到
 
 输出
 ----
-results/real_sweep.csv
+results/alns_real.csv
     每个 (N, α, 种子, 算法) 一行。
 
 并行
@@ -42,11 +42,11 @@ PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, PROJECT_ROOT)
 
 from src.config import ALPHAS, REAL_SCALES, REAL_TIME, REAL_SEEDS, build_real
-from src.greedy_robust import improved_greedy
+from src.fill import fill
 from src.alns import alns_team
 from src.alns_improved import alns_improved
 
-OUT_CSV = os.path.join(PROJECT_ROOT, "results", "real_sweep.csv")
+OUT_CSV = os.path.join(PROJECT_ROOT, "results", "alns_real.csv")
 ALG_SEED = 7
 
 
@@ -55,9 +55,9 @@ def run_one(job):
     n, alpha, seed = job
     inst = build_real(n, alpha, seed)
 
-    # 同一初始解，两个算法共用
+    # 同一初始解，两个算法共用（公共层的 fill，不依赖任何一方自己的算法）
     t0 = time.time()
-    init = improved_greedy(inst)
+    init = fill(inst)
     t_init = time.time() - t0
 
     rows = []
@@ -65,6 +65,9 @@ def run_one(job):
         t0 = time.time()
         sol = fn(inst, max_iter=10 ** 6, time_limit=REAL_TIME[n],
                  seed=ALG_SEED, init=init)
+        if sol.over:
+            print(f"[警告] {name} 超出成本预算 N={n} alpha={alpha} seed={seed} "
+                  f"cost={sol.cost:.0f} B={inst.budget:.0f}", flush=True)
         rows.append(dict(
             N=n, alpha=alpha, seed=seed, algo=name,
             covered=sol.covered, score=sol.score, cost=sol.cost,
@@ -138,3 +141,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+

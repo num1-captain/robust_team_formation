@@ -40,11 +40,17 @@ PROGRESS_EPS = 1e-3          # 进度项权重，必须远小于真实得分增�
 
 def _pick(inst: TeamInstance, cov: Dict[int, int], chosen: Set[int],
           rng=None, topk: int = 1, banned: Optional[Set[int]] = None,
-          ban_ratio: float = 0.5) -> Optional[int]:
-    """按效率选一个候选人。找不到可推进的人时返回 None。"""
+          ban_ratio: float = 0.5, spent: float = 0.0) -> Optional[int]:
+    """按效率选一个候选人。找不到可推进的人时返回 None。
+
+    spent 是团队已花掉的钱，预算招不下的人直接跳过。
+    """
     best = []
+    budget = inst.budget
     for i in range(inst.n):
         if i in chosen:
+            continue
+        if budget is not None and spent + inst.cost[i] > budget + 1e-6:
             continue
         g = marginal_gain(inst, cov, i)
         p = progress_gain(inst, cov, i)
@@ -80,13 +86,15 @@ def greedy_team(inst: TeamInstance, rng=None, topk: int = 1,
     team: List[int] = []
     chosen: Set[int] = set()
     cov = {k: 0 for k in inst.task}
+    spent = 0.0
 
     while len(team) < capacity:
-        i = _pick(inst, cov, chosen, rng, topk, banned)
+        i = _pick(inst, cov, chosen, rng, topk, banned, spent=spent)
         if i is None:
             break
         team.append(i)
         chosen.add(i)
+        spent += inst.cost[i]
         for k in inst.skills[i]:
             if k in cov:
                 cov[k] += 1
@@ -103,13 +111,15 @@ def greedy_from(inst: TeamInstance, base: List[int], rng=None, topk: int = 1,
     team = list(base)
     chosen = set(team)
     cov = coverage_counts(inst, team)
+    spent = sum(inst.cost[i] for i in team)
 
     while len(team) < capacity:
-        i = _pick(inst, cov, chosen, rng, topk, banned)
+        i = _pick(inst, cov, chosen, rng, topk, banned, spent=spent)
         if i is None:
             break
         team.append(i)
         chosen.add(i)
+        spent += inst.cost[i]
         for k in inst.skills[i]:
             if k in cov:
                 cov[k] += 1

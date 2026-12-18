@@ -52,8 +52,7 @@ from typing import Dict, List, Optional
 
 from .instance import (TeamInstance, TeamSol, evaluate, coverage_counts,
                        marginal_gain, progress_gain)
-from .greedy import greedy_team, greedy_from, PROGRESS_EPS
-from .greedy_robust import improved_greedy
+from .fill import fill
 
 
 # ---------------------------------------------------------------- 破坏算子
@@ -136,13 +135,13 @@ def alns_team(inst: TeamInstance,
     seed : int
         随机种子。
     init : TeamSol or None
-        初始解，默认用改进贪心。
+        初始解，默认用公共补人算子 fill 从空团队构造。
     """
     t0 = time.time()
     rng = random.Random(seed)
 
     if init is None:
-        init = improved_greedy(inst)
+        init = fill(inst)
 
     cur = list(init.team)
     cur_sol = evaluate(inst, cur)
@@ -190,7 +189,7 @@ def alns_team(inst: TeamInstance,
         partial = destroy_ops[di][1](inst, cur, q, rng)
 
         removed = set(cur) - set(partial)
-        sol = greedy_from(inst, partial, rng, topk=repair_topk[ri], banned=removed)
+        sol = fill(inst, partial, rng, topk=repair_topk[ri], banned=removed)
 
         score = 0.0
         if better(sol, best_sol):
