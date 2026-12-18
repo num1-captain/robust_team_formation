@@ -228,33 +228,67 @@ def fig5():
         return
     rows = read_csv(path)
     alphas = sorted({round(float(r["alpha"]), 3) for r in rows})
-    variants = []
-    for r in rows:
-        if r["variant"] not in variants:
-            variants.append(r["variant"])
 
-    fig, ax = plt.subplots(figsize=(10, 5))
-    width = 0.8 / len(alphas)
-    x = np.arange(len(variants))
-    shades = ["#66bb6a", "#1b5e20", "#a5d6a7", "#2e7d32"]
+    # 固定变体顺序：从基础版出发，逐个加回改动
+    order = ["base", "clip_only", "-polish", "-clip", "-newops",
+             "-init", "-multistart", "full"]
+    seen = {r["variant"] for r in rows}
+    variants = [v for v in order if v in seen] + [v for v in seen if v not in order]
 
-    for t, a in enumerate(alphas):
-        vals = []
-        for v in variants:
+    mean = {}
+    for v in variants:
+        for a in alphas:
             sel = [float(r["score"]) for r in rows
                    if r["variant"] == v and abs(float(r["alpha"]) - a) < 1e-9]
-            vals.append(sum(sel) / len(sel))
-        ax.bar(x + (t - (len(alphas) - 1) / 2) * width, vals, width,
-               label=f"α = {a}", color=shades[t % len(shades)],
-               edgecolor="white", linewidth=0.8)
+            if sel:
+                mean[(v, a)] = sum(sel) / len(sel)
 
-    ax.set_xticks(x)
-    ax.set_xticklabels(variants, fontsize=9)
-    ax.set_ylabel("满足技能数（加权）")
-    ax.set_title("消融实验：改进版各项改动的贡献（N=3000，5 种子平均）",
-                 fontsize=13)
-    ax.legend(frameon=False)
-    ax.grid(axis="y", alpha=0.3, linestyle=":")
+    shades = ["#66bb6a", "#1b5e20", "#a5d6a7", "#2e7d32"]
+    x = np.arange(len(variants))
+    width = 0.8 / len(alphas)
+
+    fig, (axL, axR) = plt.subplots(1, 2, figsize=(14, 5.2),
+                                   gridspec_kw={"width_ratios": [1.15, 1]})
+
+    # 左：绝对得分
+    lo, hi = 1e9, -1e9
+    for t, a in enumerate(alphas):
+        vals = [mean[(v, a)] for v in variants]
+        lo, hi = min(lo, min(vals)), max(hi, max(vals))
+        xs = x + (t - (len(alphas) - 1) / 2) * width
+        axL.bar(xs, vals, width, label=f"α = {a}",
+                color=shades[t % len(shades)], edgecolor="white", linewidth=0.8)
+        for xx, vv in zip(xs, vals):
+            axL.text(xx, vv + (hi - lo) * 0.012, f"{vv:.1f}", ha="center",
+                     va="bottom", fontsize=7.5, color="#333333")
+    axL.set_xticks(x)
+    axL.set_xticklabels(variants, fontsize=9)
+    axL.set_ylabel("满足技能数（加权）")
+    axL.set_title("绝对得分（纵轴截断至 %d–%d）" % (int(lo * 0.93), int(hi * 1.06)),
+                  fontsize=11)
+    axL.set_ylim(lo * 0.93, hi * 1.06)
+    axL.legend(frameon=False, fontsize=9)
+    axL.grid(axis="y", alpha=0.3, linestyle=":")
+
+    # 右：相对基础版的差值，负值表示比基础版差
+    for t, a in enumerate(alphas):
+        base = mean[("base", a)]
+        vals = [mean[(v, a)] - base for v in variants]
+        xs = x + (t - (len(alphas) - 1) / 2) * width
+        axR.bar(xs, vals, width, color=shades[t % len(shades)],
+                edgecolor="white", linewidth=0.8)
+        for xx, vv in zip(xs, vals):
+            axR.text(xx, vv + (0.08 if vv >= 0 else -0.08), f"{vv:+.1f}",
+                     ha="center", va="bottom" if vv >= 0 else "top",
+                     fontsize=7.5, color="#333333")
+    axR.axhline(0, color="#555555", linewidth=1)
+    axR.set_xticks(x)
+    axR.set_xticklabels(variants, fontsize=9)
+    axR.set_ylabel("相对基础 ALNS 的差值")
+    axR.set_title("各项改动的净贡献", fontsize=11)
+    axR.grid(axis="y", alpha=0.3, linestyle=":")
+
+    fig.suptitle("消融实验（N=3000，5 种子平均）", fontsize=13)
     fig.tight_layout()
     out = os.path.join(FIG, "fig5_ablation.png")
     fig.savefig(out, dpi=150)
@@ -264,12 +298,18 @@ def fig5():
 
 def main():
     os.makedirs(FIG, exist_ok=True)
-    data = load_compare()
-    print(f"读入 {len(data)} 组实例")
-    fig1(data)
-    fig2(data)
-    fig3(data)
-    fig4(data)
+
+    # fig1~fig4 需要四算法合并表；贪心侧结果未就绪时只出 fig5，不中断
+    if os.path.exists(os.path.join(RES, "compare_all.csv")):
+        data = load_compare()
+        print(f"读入 {len(data)} 组实例")
+        fig1(data)
+        fig2(data)
+        fig3(data)
+        fig4(data)
+    else:
+        print("跳过 fig1~fig4：缺少 results/compare_all.csv（四算法未合并）")
+
     fig5()
 
 
