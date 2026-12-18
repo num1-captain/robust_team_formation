@@ -7,7 +7,13 @@ venv/
 # 生成的数据（由脚本按种子重现，不纳入版本管理）
 data/*.json
 results/*.json
-figures/
+
+# 图：纳入版本管理
+# 报告和答辩 PPT 直接引用这些 png，两个人看到的必须是同一份；
+# 单张几十到几百 KB，全部加起来不到 2 MB，不值得为省这点空间冒"图不一致"的险。
+# 需要重画时执行 scripts/plot_results.py（本人两个 ALNS）或
+# scripts/plot_greedy_pair.py（贪心侧），脚本只读 CSV，可任意重跑。
+figures/*.tmp
 
 # 本地文档
 docs/
