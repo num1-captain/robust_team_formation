@@ -88,7 +88,11 @@ def load_dblp(path: str = DBLP_PATH) -> Tuple[Dict[str, Set[str]], List[str]]:
             if not name or not skills:
                 continue
             author_skills[name] = skills
-            for s in skills:
+            # 必须按排序遍历：skills 是字符串集合，其迭代顺序由 PYTHONHASHSEED
+            # 决定，逐进程随机。若不排序，技能编号会随进程变化，而任务技能的
+            # 选取在“持有者人数并列”时以编号为次序，于是同一个 (N, α, seed)
+            # 在不同进程/不同机器上会构造出不同实例，实验就无法复现。
+            for s in sorted(skills):
                 if s not in seen:
                     seen.add(s)
                     vocab.append(s)
