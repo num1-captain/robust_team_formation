@@ -89,7 +89,7 @@ def fig_g1(by):
         ax.set_title(f"N = {n}", fontsize=12)
         ax.set_xlabel("鲁棒系数 α")
         ax.set_ylabel("满足技能数（加权）")
-        ax.set_xticks([0.1, 0.3, 0.5, 0.7, 0.9])
+        ax.set_xticks([0.1, 0.3, 0.5, 0.7, 0.9, 1.0])
         ax.grid(alpha=0.3, linestyle=":")
         if idx == 0:
             ax.legend(fontsize=9, frameon=False, loc="lower left")
@@ -111,7 +111,7 @@ def fig_g1(by):
     ax.set_title("改进相对基础的提升", fontsize=12)
     ax.set_xlabel("鲁棒系数 α")
     ax.set_ylabel("提升幅度 (%)")
-    ax.set_xticks([0.1, 0.3, 0.5, 0.7, 0.9])
+    ax.set_xticks([0.1, 0.3, 0.5, 0.7, 0.9, 1.0])
     ax.grid(alpha=0.3, linestyle=":")
     ax.legend(fontsize=8, frameon=False, loc="lower left")
 
